@@ -7,25 +7,28 @@ export interface OllamaConfig {
   model: string;
   apiKey: string;
   timeoutMs: number; // milliseconds; 0 means no timeout
+  prompt: string;
 }
+
+export const DEFAULT_TRANSLATION_PROMPT = `You are a translation assistant. You will be given a list of lines, one per line, each prefixed with a number and a pipe character (e.g. "1|some text").
+Translate each line into Simplified Chinese. Output ONLY the translated lines in the exact same format: "N|translated text".
+Do not add extra lines, explanations, or blank lines. If a line is already in Simplified Chinese, return it unchanged.
+
+Lines to translate:
+`;
 
 export function getOllamaConfig(): OllamaConfig {
   const config = vscode.workspace.getConfiguration("vstranslate");
   const timeoutSecs = config.get<number>("ollamaTimeout", 30);
+  const customPrompt = config.get<string>("translationPrompt", "");
   return {
     endpoint: config.get<string>("ollamaEndpoint", "http://localhost:11434").replace(/\/$/, ""),
     model: config.get<string>("ollamaModel", "llama3"),
     apiKey: config.get<string>("ollamaApiKey", ""),
     timeoutMs: timeoutSecs === -1 ? 0 : timeoutSecs * 1000,
+    prompt: customPrompt.trim() ? customPrompt : DEFAULT_TRANSLATION_PROMPT,
   };
 }
-
-const TRANSLATION_PROMPT = `You are a translation assistant. You will be given a list of lines, one per line, each prefixed with a number and a pipe character (e.g. "1|some text").
-Translate each line into English. Output ONLY the translated lines in the exact same format: "N|translated text".
-Do not add extra lines, explanations, or blank lines. If a line is already in English, return it unchanged.
-
-Lines to translate:
-`;
 
 // Fetches the list of models available on the configured Ollama instance.
 export async function getOllamaModels(): Promise<string[]> {
@@ -92,7 +95,9 @@ export async function translateWithOllama(lines: { line: number; text: string }[
 
   const body = JSON.stringify({
     model: config.model,
-    prompt: TRANSLATION_PROMPT + numbered,
+    prompt: config.prompt.includes("{{lines}}")
+      ? config.prompt.replace("{{lines}}", numbered)
+      : config.prompt + numbered,
     stream: false,
   });
 

@@ -4,6 +4,18 @@ All notable changes to VSTranslate will be documented here.
 
 ---
 
+## [0.5.1] — 2026-12-03
+
+### 新增
+- `vstranslate.translationPrompt` 配置项：翻译提示词外置到 settings.json，修改后即时生效，无需重新构建
+- 提示词支持 `{{lines}}` 占位符，可自定义待翻译内容的插入位置
+
+### 变更
+- 内置提示词的目标语言改为简体中文
+- 扩展标识改为 `bigbirdbrother.vstranslate-cn`，避免与原插件冲突
+
+---
+
 ## [0.5.0] — 2026-05-15
 
 ### Added

@@ -101,26 +101,26 @@ export async function getOllamaModels(): Promise<string[]> {
   });
 }
 
-export async function translateWithOllama(lines: { line: number; text: string }[]): Promise<LineTranslation[]> {
-  const config = getOllamaConfig();
-  const url = `${config.endpoint}/api/generate`;
-
+function buildPrompt(basePrompt: string, lines: { line: number; text: string }[]): string {
   const numbered = lines.map((l) => `${l.line}|${l.text}`).join("\n");
-  const prompt = config.prompt.includes("{{lines}}")
-    ? config.prompt.replace("{{lines}}", numbered)
-    : config.prompt + numbered;
+  return basePrompt.includes("{{lines}}")
+    ? basePrompt.replace("{{lines}}", numbered)
+    : basePrompt + numbered;
+}
+
+function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
+  const url = `${config.endpoint}/api/generate`;
 
   const body = JSON.stringify({
     model: config.model,
-    prompt,
+    prompt: promptText,
     stream: false,
     // Keep sampling deterministic: with the default temperature the model
     // randomly switches output formatting, which looked like flaky failures.
     options: { temperature: 0 },
   });
 
-  log(`Request → model=${config.model} endpoint=${config.endpoint} lines=${lines.length}`);
-  log(`Prompt:\n${prompt}`);
+  log(`Prompt:\n${promptText}`);
 
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
@@ -157,12 +157,7 @@ export async function translateWithOllama(lines: { line: number; text: string }[
             const parsed = JSON.parse(data);
             const response: string = parsed.response ?? "";
             log(`Raw response:\n${response}`);
-            const result = parseTranslationResponse(response);
-            log(`Parsed ${result.length}/${lines.length} line(s)`);
-            if (result.length === 0 && response.trim().length > 0) {
-              log("Warning: response did not match the expected \"N|translated text\" format.");
-            }
-            resolve(result);
+            resolve(response);
           } catch {
             log(`Invalid JSON from Ollama: ${data}`);
             reject(new Error(`Failed to parse Ollama response: ${data}`));
@@ -186,4 +181,39 @@ export async function translateWithOllama(lines: { line: number; text: string }[
     req.write(body);
     req.end();
   });
+}
+
+export async function translateWithOllama(lines: { line: number; text: string }[]): Promise<LineTranslation[]> {
+  const config = getOllamaConfig();
+  log(`Request → model=${config.model} endpoint=${config.endpoint} lines=${lines.length}`);
+
+  const response = await callOllama(config, buildPrompt(config.prompt, lines));
+  const result = parseTranslationResponse(response);
+
+  // Small models sometimes merge consecutive lines into one numbered line
+  // (e.g. when a sentence spans two comment lines), leaving some source lines
+  // without a translation. Retry those lines one at a time.
+  const missing = lines.filter((l) => !result.some((r) => r.line === l.line));
+  if (missing.length > 0) {
+    log(`Missing translations for ${missing.length} line(s); retrying individually`);
+    for (const line of missing) {
+      try {
+        const retryResponse = await callOllama(config, buildPrompt(config.prompt, [line]));
+        const parsed = parseTranslationResponse(retryResponse);
+        const hit = parsed.find((r) => r.line === line.line)
+          ?? (parsed.length === 1 ? { line: line.line, text: parsed[0].text } : undefined);
+        if (hit) { result.push(hit); }
+      } catch (err) {
+        log(`Retry for line ${line.line} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    result.sort((a, b) => a.line - b.line);
+  }
+
+  log(`Parsed ${result.length}/${lines.length} line(s)`);
+  if (result.length === 0 && response.trim().length > 0) {
+    log("Warning: response did not match the expected \"N|translated text\" format.");
+  }
+
+  return result;
 }

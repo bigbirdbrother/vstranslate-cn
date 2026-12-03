@@ -150,6 +150,9 @@ npx @vscode/vsce package
 **模型输出格式不对（没有 `N|` 前缀）？**
 换用指令跟随能力更好的模型（qwen2.5、llama3.2、hy-mt3 等），或避免使用推理模型。提示词里务必保留输出格式要求。
 
+**某几行没有译文？**
+跨行句子（比如 JSDoc 多行注释）有时会被模型合并成一行输出。0.5.4 起会自动对缺失的行逐行补译，日志里会记录 `Missing translations ... retrying individually`。
+
 **请求超时？**
 调大 `vstranslate.ollamaTimeout`，首次加载模型或整文件翻译时尤其需要。也可以在 Ollama 侧设置 `OLLAMA_KEEP_ALIVE` 让模型常驻内存。
 

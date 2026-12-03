@@ -14,23 +14,18 @@ export class OverlayManager {
 
     // Rebuild decoration type when settings change (e.g. color update)
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("vstranslate.overlayColor")) {
+      if (e.affectsConfiguration("vstranslate.overlayColor") ||
+          e.affectsConfiguration("vstranslate.overlayAnchor")) {
         this.decorationType.dispose();
         this.decorationType = this.createDecorationType();
+        this.clear();
       }
     });
   }
 
   private createDecorationType(): vscode.TextEditorDecorationType {
     return vscode.window.createTextEditorDecorationType({
-      after: {
-        color: new vscode.ThemeColor("vstranslate.overlayForeground"),
-        fontStyle: "italic",
-      },
-      // Fallback inline style when theme color is not defined
       rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
-      // We'll set the actual color per-decoration in renderOptions
-      // so the ThemeColor above acts as a hint only; see showTranslation()
     });
   }
 
@@ -44,9 +39,9 @@ export class OverlayManager {
   ): void {
     this.activeEditor = editor;
 
-    const color = vscode.workspace
-      .getConfiguration("vstranslate")
-      .get<string>("overlayColor", "#4EC9B0");
+    const config = vscode.workspace.getConfiguration("vstranslate");
+    const color = config.get<string>("overlayColor", "#4EC9B0");
+    const renderAtLineStart = config.get<string>("overlayAnchor", "lineEnd") === "lineStart";
 
     const maxInlineLength = 120;
 
@@ -55,15 +50,18 @@ export class OverlayManager {
       const displayText =
         text.length > maxInlineLength ? text.slice(0, maxInlineLength) + "…" : text;
 
+      const contentText = renderAtLineStart
+        ? `[${displayText}]  `
+        : `  [${displayText}]`;
+      const position = renderAtLineStart
+        ? new vscode.Position(line, 0)
+        : lineEnd;
+
       return {
-        range: new vscode.Range(lineEnd, lineEnd),
-        renderOptions: {
-          after: {
-            contentText: `  [${displayText}]`,
-            color,
-            fontStyle: "italic",
-          },
-        },
+        range: new vscode.Range(position, position),
+        renderOptions: renderAtLineStart
+          ? { before: { contentText, color, fontStyle: "italic" } }
+          : { after: { contentText, color, fontStyle: "italic" } },
         hoverMessage: new vscode.MarkdownString(`**VSTranslate**\n\n${text}`),
       };
     });

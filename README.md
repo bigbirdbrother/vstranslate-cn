@@ -68,6 +68,7 @@ npx @vscode/vsce package
 | `vstranslate.ollamaApiKey` | 空 | 如果 Ollama 需要鉴权则填写 |
 | `vstranslate.ollamaTimeout` | `30` | 请求超时（秒），`-1` 表示不超时 |
 | `vstranslate.overlayColor` | `#4EC9B0` | 内联译文的颜色（十六进制） |
+| `vstranslate.overlayAnchor` | `lineEnd` | 译文显示位置：`lineEnd` 行尾；`lineStart` 行首（不会被 Git blame 等行尾装饰挤到右侧） |
 | `vstranslate.translationPrompt` | 空（使用内置中文提示词） | 自定义提示词，留空则使用内置的“译为简体中文”提示词 |
 
 想快速切换模型：`Cmd/Ctrl+Shift+P` → **VSTranslate: Select Ollama Model**，会从本地 Ollama 读取已安装模型列表。

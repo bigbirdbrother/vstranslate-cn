@@ -4,6 +4,13 @@ All notable changes to VSTranslate will be documented here.
 
 ---
 
+## [0.5.3] — 2026-12-03
+
+### 新增
+- `vstranslate.overlayAnchor` 配置：`lineEnd`（默认，行尾显示）或 `lineStart`（行首显示，不会被 Git blame 等行尾装饰挤到右侧）
+
+---
+
 ## [0.5.2] — 2026-12-03
 
 ### 修复

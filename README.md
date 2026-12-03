@@ -138,6 +138,9 @@ npx @vscode/vsce package
 
 ## 常见问题
 
+**想看到具体发生了什么？**
+在命令面板运行 **VSTranslate: Show Logs**，输出面板的 `VSTranslate` 频道会记录每次请求的模型、完整提示词、模型原始返回和解析结果，失败时直接看这里。
+
 **译文没显示？**
 - 检查 `ollama serve` 是否在运行，`curl http://127.0.0.1:11434/api/tags` 能否返回模型列表。
 - 检查模型名是否拼写正确，建议先用 **VSTranslate: Select Ollama Model** 选一次。

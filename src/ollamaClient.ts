@@ -1,6 +1,25 @@
 import * as https from "https";
 import * as http from "http";
 import * as vscode from "vscode";
+import { parseTranslationResponse } from "./translationParser";
+import type { LineTranslation } from "./translationParser";
+
+export type { LineTranslation } from "./translationParser";
+
+let outputChannel: vscode.OutputChannel | undefined;
+
+// Shared output channel so users can inspect what was actually sent to and
+// returned by Ollama when a translation looks wrong or fails.
+export function getOutputChannel(): vscode.OutputChannel {
+  if (!outputChannel) {
+    outputChannel = vscode.window.createOutputChannel("VSTranslate");
+  }
+  return outputChannel;
+}
+
+function log(message: string): void {
+  getOutputChannel().appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
+}
 
 export interface OllamaConfig {
   endpoint: string;
@@ -82,24 +101,26 @@ export async function getOllamaModels(): Promise<string[]> {
   });
 }
 
-export interface LineTranslation {
-  line: number;
-  text: string;
-}
-
 export async function translateWithOllama(lines: { line: number; text: string }[]): Promise<LineTranslation[]> {
   const config = getOllamaConfig();
   const url = `${config.endpoint}/api/generate`;
 
   const numbered = lines.map((l) => `${l.line}|${l.text}`).join("\n");
+  const prompt = config.prompt.includes("{{lines}}")
+    ? config.prompt.replace("{{lines}}", numbered)
+    : config.prompt + numbered;
 
   const body = JSON.stringify({
     model: config.model,
-    prompt: config.prompt.includes("{{lines}}")
-      ? config.prompt.replace("{{lines}}", numbered)
-      : config.prompt + numbered,
+    prompt,
     stream: false,
+    // Keep sampling deterministic: with the default temperature the model
+    // randomly switches output formatting, which looked like flaky failures.
+    options: { temperature: 0 },
   });
+
+  log(`Request → model=${config.model} endpoint=${config.endpoint} lines=${lines.length}`);
+  log(`Prompt:\n${prompt}`);
 
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
@@ -128,33 +149,35 @@ export async function translateWithOllama(lines: { line: number; text: string }[
         res.on("data", (chunk) => (data += chunk));
         res.on("end", () => {
           if (res.statusCode && res.statusCode >= 400) {
+            log(`HTTP ${res.statusCode}: ${data}`);
             reject(new Error(`Ollama API error ${res.statusCode}: ${data}`));
             return;
           }
           try {
             const parsed = JSON.parse(data);
             const response: string = parsed.response ?? "";
-            const result: LineTranslation[] = [];
-            for (const raw of response.trim().split("\n")) {
-              const idx = raw.indexOf("|");
-              if (idx === -1) { continue; }
-              const lineNum = parseInt(raw.slice(0, idx), 10);
-              const text = raw.slice(idx + 1).trim();
-              if (!isNaN(lineNum) && text) {
-                result.push({ line: lineNum, text });
-              }
+            log(`Raw response:\n${response}`);
+            const result = parseTranslationResponse(response);
+            log(`Parsed ${result.length}/${lines.length} line(s)`);
+            if (result.length === 0 && response.trim().length > 0) {
+              log("Warning: response did not match the expected \"N|translated text\" format.");
             }
             resolve(result);
           } catch {
+            log(`Invalid JSON from Ollama: ${data}`);
             reject(new Error(`Failed to parse Ollama response: ${data}`));
           }
         });
       }
     );
 
-    req.on("error", (err) => reject(new Error(`Connection failed: ${err.message}`)));
+    req.on("error", (err) => {
+      log(`Connection failed: ${err.message}`);
+      reject(new Error(`Connection failed: ${err.message}`));
+    });
     if (config.timeoutMs > 0) {
       req.setTimeout(config.timeoutMs, () => {
+        log(`Request timed out after ${config.timeoutMs / 1000}s`);
         req.destroy();
         reject(new Error(`Request timed out after ${config.timeoutMs / 1000}s. You can increase this in Settings under "VSTranslate: Ollama Timeout", or set it to -1 to disable the timeout.`));
       });

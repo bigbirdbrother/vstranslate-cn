@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { translateWithOllama, getOllamaModels } from "./ollamaClient";
+import { translateWithOllama, getOllamaModels, getOutputChannel } from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
 import {
   CommentInfo,
@@ -859,6 +859,11 @@ export function activate(context: vscode.ExtensionContext): void {
     () => { overlayManager.clear(); }
   );
 
+  const showLogsCommand = vscode.commands.registerCommand(
+    "vstranslate.showLogs",
+    () => getOutputChannel().show(true)
+  );
+
   context.subscriptions.push(
     translateCommand,
     replaceCommand,
@@ -876,6 +881,7 @@ export function activate(context: vscode.ExtensionContext): void {
     clearCommand,
     selectModelCommand,
     translateRawCommand,
+    showLogsCommand,
     selectionChangeListener,
     overlayManager
   );

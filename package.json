@@ -2,7 +2,7 @@
   "name": "vstranslate-cn",
   "displayName": "VSTranslate 中文版",
   "description": "基于本地 Ollama 的代码注释翻译扩展，提示词可自定义，默认译为简体中文",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "publisher": "bigbirdbrother",
   "repository": {
     "type": "git",
@@ -97,6 +97,11 @@
       {
         "command": "vstranslate.translateRaw",
         "title": "Translate Selection (Raw)…",
+        "category": "VSTranslate"
+      },
+      {
+        "command": "vstranslate.showLogs",
+        "title": "Show Logs",
         "category": "VSTranslate"
       }
     ],

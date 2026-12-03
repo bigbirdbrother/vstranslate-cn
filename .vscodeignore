@@ -5,3 +5,9 @@ src/**
 tsconfig.json
 **/*.map
 node_modules/**
+test.txt
+examples/**
+.github/**
+jest.config.js
+eslint.config.mjs
+out/test/**

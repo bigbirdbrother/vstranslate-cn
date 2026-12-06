@@ -1,4 +1,10 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import {
+  AUTO_TRANSLATE_SETTING_KEYS,
+  SETTINGS_CHANGING_APPEARANCE,
+  SETTINGS_INVALIDATING_TRANSLATIONS,
+  SETTINGS_TOGGLING_TRANSLATION,
+} from "../autoTranslate/constants";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -374,5 +380,42 @@ describe("自动翻译 — 配置变更响应", () => {
     await controller.whenIdle();
 
     expect(world.calls).toHaveLength(callsBefore);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 配置键 → 响应方式的映射表
+// ---------------------------------------------------------------------------
+
+describe("自动翻译 — 配置键响应映射表", () => {
+  test("每个映射表里的键都属于自动翻译关心的配置键", () => {
+    const watched = new Set(AUTO_TRANSLATE_SETTING_KEYS);
+    for (const key of [
+      ...SETTINGS_TOGGLING_TRANSLATION,
+      ...SETTINGS_INVALIDATING_TRANSLATIONS,
+      ...SETTINGS_CHANGING_APPEARANCE,
+    ]) {
+      expect(watched.has(key)).toBe(true);
+    }
+  });
+
+  test("开关、失效、外观三类互不重叠", () => {
+    const seen = new Set<string>();
+    for (const key of [
+      ...SETTINGS_TOGGLING_TRANSLATION,
+      ...SETTINGS_INVALIDATING_TRANSLATIONS,
+      ...SETTINGS_CHANGING_APPEARANCE,
+    ]) {
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+    }
+  });
+
+  test("模型、endpoint 与提示词都会让翻译缓存失效", () => {
+    expect(SETTINGS_INVALIDATING_TRANSLATIONS).toEqual([
+      "vstranslate.ollamaModel",
+      "vstranslate.ollamaEndpoint",
+      "vstranslate.translationPrompt",
+    ]);
   });
 });

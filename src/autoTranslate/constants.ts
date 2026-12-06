@@ -36,3 +36,31 @@ export const AUTO_TRANSLATE_SETTING_KEYS: readonly string[] = [
   SETTING_OLLAMA_ENDPOINT,
   SETTING_TRANSLATION_PROMPT,
 ];
+
+/**
+ * 配置键 → 控制器的响应方式。
+ *
+ * 加一个自动翻译相关的配置时，响应方式在这里声明一次，
+ * 控制器不再逐个 `keys.has(...)` 地判断。
+ */
+
+/** 这些配置变了就是自动翻译的开/关。 */
+export const SETTINGS_TOGGLING_TRANSLATION: readonly string[] = [
+  SETTING_AUTO_TRANSLATE,
+];
+
+/**
+ * 这些配置变了就让翻译缓存整体失效、并撤掉已渲染的译文
+ * （它们对旧配置已经过时）。
+ */
+export const SETTINGS_INVALIDATING_TRANSLATIONS: readonly string[] = [
+  SETTING_OLLAMA_MODEL,
+  SETTING_OLLAMA_ENDPOINT,
+  SETTING_TRANSLATION_PROMPT,
+];
+
+/** 这些配置变了只影响行内浮层的外观（由 OverlayManager 负责重绘）。 */
+export const SETTINGS_CHANGING_APPEARANCE: readonly string[] = [
+  SETTING_OVERLAY_ANCHOR,
+  SETTING_OVERLAY_COLOR,
+];

@@ -12,10 +12,8 @@ import type { LineTranslation } from "../translationParser";
 import {
   CHUNK_SIZE,
   EDIT_DEBOUNCE_MS,
-  SETTING_AUTO_TRANSLATE,
-  SETTING_OLLAMA_ENDPOINT,
-  SETTING_OLLAMA_MODEL,
-  SETTING_TRANSLATION_PROMPT,
+  SETTINGS_INVALIDATING_TRANSLATIONS,
+  SETTINGS_TOGGLING_TRANSLATION,
 } from "./constants";
 import type {
   AutoTranslateDisposable,
@@ -663,17 +661,16 @@ export class AutoTranslateController {
     const keys = new Set(changedKeys);
     const settings = this.ports.getSettings();
 
-    if (keys.has(SETTING_AUTO_TRANSLATE) && !settings.enabled) {
+    if (
+      SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) &&
+      !settings.enabled
+    ) {
       // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列。
       this.cancelAllRuns();
       this.clearAllOverlays();
     }
 
-    if (
-      keys.has(SETTING_OLLAMA_MODEL) ||
-      keys.has(SETTING_OLLAMA_ENDPOINT) ||
-      keys.has(SETTING_TRANSLATION_PROMPT)
-    ) {
+    if (SETTINGS_INVALIDATING_TRANSLATIONS.some((key) => keys.has(key))) {
       // 翻译条件变了：翻译缓存整体失效。
       this.cache.clear();
       // 已渲染的译文是按旧配置翻译的，对新配置已经过时 —— 撤掉它们。
@@ -681,7 +678,7 @@ export class AutoTranslateController {
       this.clearRenderedOverlays();
     }
 
-    if (keys.has(SETTING_AUTO_TRANSLATE) && settings.enabled) {
+    if (SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) && settings.enabled) {
       // 打开自动翻译：对当前活动文档跑一次自动翻译。
       const doc = this.events.getActiveDocument();
       if (doc) {

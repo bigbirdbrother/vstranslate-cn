@@ -15,8 +15,10 @@ import {
 import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
 import { AutoTranslateController } from "./autoTranslate/controller";
+import { InMemoryTranslationCache } from "./autoTranslate/cache";
 import { createCommentExtractor } from "./autoTranslate/commentExtractor";
 import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
+import { AUTO_TRANSLATE_SETTING_KEYS } from "./autoTranslate/constants";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -943,7 +945,11 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     onDidChangeSettings: (callback) => {
       const subscription = vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration("vstranslate")) { callback(); }
+        // 逐项判断哪些自动翻译关心的配置变了，控制器按 key 分类响应。
+        const changed = AUTO_TRANSLATE_SETTING_KEYS.filter((key) =>
+          event.affectsConfiguration(key)
+        );
+        if (changed.length > 0) { callback(changed); }
       });
       return { dispose: () => subscription.dispose() };
     },
@@ -952,7 +958,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const autoTranslateController = new AutoTranslateController(
     autoPorts,
     autoEvents,
-    createCommentExtractor()
+    createCommentExtractor(),
+    // 翻译缓存：会话级内存缓存，不写磁盘、不跨重启保留。
+    new InMemoryTranslationCache()
   );
   autoTranslateController.start();
 

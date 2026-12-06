@@ -8,12 +8,21 @@
 
 import { OllamaConnectionError } from "../ollamaErrors";
 import type { LineTranslation } from "../translationParser";
-import { CHUNK_SIZE } from "./constants";
+import {
+  CHUNK_SIZE,
+  SETTING_AUTO_TRANSLATE,
+  SETTING_OLLAMA_ENDPOINT,
+  SETTING_OLLAMA_MODEL,
+  SETTING_OVERLAY_ANCHOR,
+  SETTING_OVERLAY_COLOR,
+  SETTING_TRANSLATION_PROMPT,
+} from "./constants";
 import type {
   AutoTranslateDisposable,
   AutoTranslateEventSource,
   AutoTranslatePorts,
   LineExtractor,
+  TranslationCache,
 } from "./ports";
 import type {
   AutoTranslateDocument,
@@ -86,24 +95,59 @@ export class AutoTranslateController {
    * it after every change.
    */
   private readonly overlayStates = new Map<string, Map<number, AutoTranslateOverlay>>();
+  /**
+   * The document view behind every overlay state (clearing / re-rendering).
+   */
+  private readonly documents = new Map<string, AutoTranslateDocument>();
+  /**
+   * 每个文档的运行代号：代号一旦失效（切换标签页、关闭自动翻译、同文档
+   * 重新翻译），该运行就不再派发新的块 —— 已在途的块不受影响，跑完后照样
+   * 写进翻译缓存。
+   */
+  private readonly runTokens = new Map<string, number>();
+  /**
+   * 每个文档当前运行的「取消信号」：取消时 resolve，唤醒正在等待并发槽位
+   * 或请求间隔的队列，让它立刻停止派发。
+   */
+  private readonly cancelSignals = new Map<string, { token: number; resolve: () => void }>();
+  /** 在途的块任务（跨运行）：`whenIdle` 要等它们跑完。 */
+  private readonly inFlightTasks = new Set<Promise<void>>();
+  /** 当前活动文档的 URI —— 切换标签页时用它取消上一个文件的队列。 */
+  private activeUri: string | undefined;
 
   constructor(
     private readonly ports: AutoTranslatePorts,
     private readonly events: AutoTranslateEventSource,
-    private readonly extractor: LineExtractor
+    private readonly extractor: LineExtractor,
+    /** 翻译缓存（会话级内存缓存）—— 通过构造参数注入，不属于端口。 */
+    private readonly cache: TranslationCache
   ) {}
 
   /** Subscribes to the event source and translates the current active document once. */
   start(): void {
     const subscription = this.events.onDidChangeActiveDocument((doc) => {
+      const nextUri = doc?.uri;
+      if (this.activeUri !== undefined && this.activeUri !== nextUri) {
+        // 切换标签页：取消上一个文件未派发的块（已在途的请求让它跑完）。
+        this.cancelRun(this.activeUri);
+      }
+      this.activeUri = nextUri;
       this.schedule(doc);
     });
     if (subscription) {
       this.disposables.push(subscription);
     }
 
+    const settingsSubscription = this.events.onDidChangeSettings((changedKeys) => {
+      this.handleSettingsChanged(changedKeys);
+    });
+    if (settingsSubscription) {
+      this.disposables.push(settingsSubscription);
+    }
+
     const current = this.events.getActiveDocument();
     if (current) {
+      this.activeUri = current.uri;
       this.schedule(current);
     }
   }
@@ -113,11 +157,17 @@ export class AutoTranslateController {
       disposable.dispose();
     }
     this.disposables = [];
+    this.cancelAllRuns();
   }
 
   /** Resolves once the running translation has finished. */
   async whenIdle(): Promise<void> {
-    await this.pending;
+    for (;;) {
+      await this.pending;
+      // 被取消的运行里还有在途的块：它们跑完之后才算空闲。
+      if (this.inFlightTasks.size === 0) { break; }
+      await Promise.all([...this.inFlightTasks]);
+    }
   }
 
   /**
@@ -128,6 +178,10 @@ export class AutoTranslateController {
     const settings = this.ports.getSettings();
     if (!settings.enabled) { return; }
     if (!isEligibleDocument(doc)) { return; }
+
+    // 本次运行的新代号：同一个文档的旧运行立即失效（不再派发新块）。
+    const token = this.beginRun(doc.uri);
+    const cancelled = this.registerCancelSignal(doc.uri, token);
 
     let lines: AutoTranslateLine[];
     try {
@@ -140,21 +194,36 @@ export class AutoTranslateController {
 
     // The queue is dispatched from top to bottom.
     const ordered = [...lines].sort((a, b) => a.line - b.line);
-    const chunks = chunkLines(ordered);
 
-    // Every line waiting for its translation shows a 翻译中占位 right away.
+    // 翻译缓存：命中的行直接显示译文（不经过翻译中占位），只有未命中的行入队。
     const state = new Map<number, AutoTranslateOverlay>();
+    const pending: AutoTranslateLine[] = [];
     for (const line of ordered) {
+      const cached = this.cache.get(doc.uri, line.line, line.text);
+      if (cached !== undefined) {
+        state.set(line.line, {
+          line: line.line,
+          text: cached,
+          kind: "translation",
+        });
+        continue;
+      }
       state.set(line.line, {
         line: line.line,
         text: settings.translatingText,
         kind: "translating",
       });
+      pending.push(line);
     }
     this.overlayStates.set(doc.uri, state);
+    this.documents.set(doc.uri, doc);
     this.render(doc);
 
-    await this.runQueue(doc, chunks, state, settings);
+    // 全部命中缓存时没有要派发的块：不会发任何请求。
+    const chunks = chunkLines(pending);
+    if (chunks.length === 0) { return; }
+
+    await this.runQueue(doc, chunks, state, settings, token, cancelled);
   }
 
   /**
@@ -170,7 +239,9 @@ export class AutoTranslateController {
     doc: AutoTranslateDocument,
     chunks: LineChunk[],
     state: Map<number, AutoTranslateOverlay>,
-    settings: AutoTranslateSettings
+    settings: AutoTranslateSettings,
+    token: number,
+    cancelled: Promise<void>
   ): Promise<void> {
     const concurrency = Math.max(1, Math.trunc(settings.concurrency) || 1);
     const intervalMs = Math.max(0, settings.requestIntervalMs);
@@ -185,7 +256,7 @@ export class AutoTranslateController {
     /** Applies the outcome of one chunk to the overlay state. */
     const handleOutcome = (chunk: LineChunk, outcome: ChunkOutcome): void => {
       if (outcome.status === "ok") {
-        this.applyTranslations(chunk, outcome.translations, state, settings);
+        this.applyTranslations(doc, chunk, outcome.translations, state, settings);
       } else {
         this.markChunkFailed(chunk, state, settings, outcome.error);
         this.ports.log(
@@ -220,7 +291,11 @@ export class AutoTranslateController {
           this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
         });
       inFlight.add(task);
-      const forget = (): void => { inFlight.delete(task); };
+      this.inFlightTasks.add(task);
+      const forget = (): void => {
+        inFlight.delete(task);
+        this.inFlightTasks.delete(task);
+      };
       task.then(forget, forget);
     };
 
@@ -229,15 +304,21 @@ export class AutoTranslateController {
     let cadence: Promise<void> = Promise.resolve();
 
     while (next < chunks.length) {
+      // 取消：不再派发新的块（已在途的块不受影响）。
+      if (!this.isRunActive(doc.uri, token)) { break; }
+
       // Wait until a concurrency slot is free.
       while (inFlight.size >= concurrency && !aborted) {
-        await Promise.race([...inFlight]);
+        await Promise.race([...inFlight, cancelled]);
+        if (!this.isRunActive(doc.uri, token)) { break; }
       }
       if (aborted) { break; }
+      if (!this.isRunActive(doc.uri, token)) { break; }
 
       // Wait until the interval since the last dispatch has passed.
-      await cadence;
+      await Promise.race([cadence, cancelled]);
       if (aborted) { break; }
+      if (!this.isRunActive(doc.uri, token)) { break; }
 
       const chunk = chunks[next];
       next += 1;
@@ -248,10 +329,66 @@ export class AutoTranslateController {
         : Promise.resolve();
     }
 
-    // Wait for the chunks that are still in flight.
-    while (inFlight.size > 0) {
-      await Promise.all([...inFlight]);
+    // Wait for the chunks that are still in flight. A cancelled run does not
+    // wait: its in-flight chunks run on their own and write their result into
+    // the translation cache.
+    if (this.isRunActive(doc.uri, token)) {
+      while (inFlight.size > 0) {
+        await Promise.all([...inFlight]);
+      }
     }
+
+    // The cancel signal of this run is not needed anymore.
+    const signal = this.cancelSignals.get(doc.uri);
+    if (signal && signal.token === token) {
+      this.cancelSignals.delete(doc.uri);
+    }
+  }
+
+  /**
+   * Starts a new run for a document: the previous run of that document stops
+   * dispatching new chunks immediately.
+   */
+  private beginRun(uri: string): number {
+    this.cancelRun(uri);
+    return this.runTokens.get(uri)!;
+  }
+
+  /**
+   * Invalidates the current run of a document: it stops dispatching new
+   * chunks, but the chunks already in flight keep running.
+   */
+  private cancelRun(uri: string): void {
+    const token = (this.runTokens.get(uri) ?? 0) + 1;
+    this.runTokens.set(uri, token);
+    const signal = this.cancelSignals.get(uri);
+    if (signal) {
+      this.cancelSignals.delete(uri);
+      signal.resolve();
+    }
+  }
+
+  /** Cancels the run of every document that has one. */
+  private cancelAllRuns(): void {
+    for (const uri of [...this.runTokens.keys()]) {
+      this.cancelRun(uri);
+    }
+  }
+
+  /** Whether the run with this token is still the current one of the document. */
+  private isRunActive(uri: string, token: number): boolean {
+    return this.runTokens.get(uri) === token;
+  }
+
+  /**
+   * Registers the cancel signal of a run: resolving it wakes up a queue that
+   * waits for a concurrency slot or for the request interval.
+   */
+  private registerCancelSignal(uri: string, token: number): Promise<void> {
+    let resolve = (): void => { /* 立即被替换 */ };
+    const promise = new Promise<void>((res) => { resolve = res; });
+    this.cancelSignals.set(uri, { token, resolve });
+    return promise;
   }
 
   /** Waits for the given milliseconds through the timer port (tests inject a fake timer). */
@@ -299,6 +436,7 @@ export class AutoTranslateController {
 
   /** Replaces the placeholders of a chunk with the translations it returned. */
   private applyTranslations(
+    doc: AutoTranslateDocument,
     chunk: LineChunk,
     translations: LineTranslation[],
     state: Map<number, AutoTranslateOverlay>,
@@ -318,8 +456,13 @@ export class AutoTranslateController {
       // A translation identical to the source adds nothing to the line.
       if (translation.text.toLowerCase() === original.toLowerCase()) {
         state.delete(translation.line);
+        // 无需翻译的行不进翻译缓存。
         continue;
       }
+
+      // 译文写回翻译缓存：下次遇到同样的内容直接复用。
+      this.cache.set(doc.uri, translation.line, original, translation.text);
+
       state.set(translation.line, {
         line: translation.line,
         text: translation.text,
@@ -355,6 +498,66 @@ export class AutoTranslateController {
         kind: "error",
         error,
       });
+    }
+  }
+
+  /**
+   * Reacts to a configuration change.
+   *
+   * - `autoTranslate` off: the auto overlays are cleared right away and the
+   *   queues are cancelled.
+   * - `autoTranslate` on: the active document is translated once.
+   * - `overlayAnchor` / `overlayColor`: the existing overlays are re-rendered
+   *   with the new look, no request is sent.
+   * - `ollamaModel` / `ollamaEndpoint` / `translationPrompt`: the translation
+   *   cache is invalidated, the old translations no longer apply.
+   */
+  private handleSettingsChanged(changedKeys: readonly string[]): void {
+    const keys = new Set(changedKeys);
+    const settings = this.ports.getSettings();
+
+    if (keys.has(SETTING_AUTO_TRANSLATE) && !settings.enabled) {
+      // 关闭自动翻译：立即清除自动浮层并取消队列。
+      this.cancelAllRuns();
+      this.clearAllOverlays();
+    }
+
+    if (keys.has(SETTING_OVERLAY_ANCHOR) || keys.has(SETTING_OVERLAY_COLOR)) {
+      // 锚点或颜色变了：用已有的浮层状态重新渲染，不重新请求。
+      this.rerenderOverlays();
+    }
+
+    if (
+      keys.has(SETTING_OLLAMA_MODEL) ||
+      keys.has(SETTING_OLLAMA_ENDPOINT) ||
+      keys.has(SETTING_TRANSLATION_PROMPT)
+    ) {
+      // 翻译条件变了：翻译缓存整体失效。
+      this.cache.clear();
+    }
+
+    if (keys.has(SETTING_AUTO_TRANSLATE) && settings.enabled) {
+      // 打开自动翻译：对当前活动文档跑一次自动翻译。
+      const doc = this.events.getActiveDocument();
+      if (doc) {
+        this.schedule(doc);
+      }
+    }
+  }
+
+  /** Clears the auto overlays of every document that has overlays. */
+  private clearAllOverlays(): void {
+    for (const [uri, doc] of [...this.documents]) {
+      this.ports.clearOverlays(doc);
+      this.overlayStates.delete(uri);
+    }
+    this.documents.clear();
+  }
+
+  /** Renders the existing overlay states again (new look, no new request). */
+  private rerenderOverlays(): void {
+    for (const doc of this.documents.values()) {
+      this.render(doc);
     }
   }
 

@@ -1,0 +1,319 @@
+import { AutoTranslateController } from "../autoTranslate/controller";
+import type {
+  AutoTranslateEventSource,
+  AutoTranslatePorts,
+  LineExtractor,
+  TranslationCache,
+} from "../autoTranslate/ports";
+import type {
+  AutoTranslateDocument,
+  AutoTranslateOverlay,
+  AutoTranslateSettings,
+} from "../autoTranslate/types";
+
+// ---------------------------------------------------------------------------
+// 测试替身
+// ---------------------------------------------------------------------------
+
+const DEFAULT_SETTINGS: AutoTranslateSettings = {
+  enabled: true,
+  concurrency: 1,
+  requestIntervalMs: 0,
+  anchor: "lineEnd",
+  color: "#4EC9B0",
+  errorColor: "#F14C4C",
+  translatingText: "翻译中",
+  failedText: "翻译失败",
+};
+
+const DOC_A = "file:///workspace/a.ts";
+
+function fakeDocument(uri: string = DOC_A): AutoTranslateDocument {
+  return {
+    uri,
+    scheme: "file",
+    languageId: "typescript",
+    lineCount: 1000,
+    lineAt: (line: number) => ({ text: `// line ${line}` }),
+  };
+}
+
+/** 记录控制器对外发出的每一次调用；请求默认挂起，由测试手动放行。 */
+class FakeWorld {
+  readonly calls: { line: number; text: string }[][] = [];
+  readonly rendered: { uri: string; overlays: AutoTranslateOverlay[] }[] = [];
+  readonly cleared: string[] = [];
+  readonly logs: string[] = [];
+  settings: AutoTranslateSettings = { ...DEFAULT_SETTINGS };
+  /** false 时请求挂起，由测试手动决定何时返回。 */
+  autoComplete = true;
+
+  private readonly pending: { done?: () => void }[] = [];
+
+  ports: AutoTranslatePorts = {
+    translate: (lines) => {
+      this.calls.push(lines);
+      if (this.autoComplete) {
+        return Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
+      }
+      return new Promise((resolve) => {
+        const entry: { done?: () => void } = {};
+        entry.done = () => {
+          if (!entry.done) { return; }
+          entry.done = undefined;
+          resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
+        };
+        this.pending.push(entry);
+      });
+    },
+    renderOverlays: (doc, overlays) => {
+      this.rendered.push({ uri: doc.uri, overlays });
+    },
+    clearOverlays: (doc) => {
+      this.cleared.push(doc.uri);
+    },
+    getSettings: () => this.settings,
+    log: (message) => { this.logs.push(message); },
+    setTimeout: (callback, ms) => setTimeout(callback, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+
+  /** 让第 index 个请求返回（按派发顺序编号）。 */
+  complete(index: number): void {
+    const entry = this.pending[index];
+    if (!entry || !entry.done) {
+      throw new Error(`第 ${index} 个请求不存在或已经返回`);
+    }
+    entry.done();
+  }
+}
+
+/** 假翻译缓存：记录写入与整体失效。 */
+class FakeCache implements TranslationCache {
+  readonly sets: { uri: string; line: number; content: string; translation: string }[] = [];
+  /** 整体失效的次数。 */
+  clearCalls = 0;
+  private readonly entries = new Map<string, string>();
+
+  private static key(uri: string, line: number, content: string): string {
+    return `${uri}\n${line}\n${content}`;
+  }
+
+  /** 预置一条缓存条目。 */
+  seed(uri: string, line: number, content: string, translation: string): void {
+    this.entries.set(FakeCache.key(uri, line, content), translation);
+  }
+
+  get(uri: string, line: number, content: string): string | undefined {
+    return this.entries.get(FakeCache.key(uri, line, content));
+  }
+
+  set(uri: string, line: number, content: string, translation: string): void {
+    this.entries.set(FakeCache.key(uri, line, content), translation);
+    this.sets.push({ uri, line, content, translation });
+  }
+
+  clear(): void {
+    this.clearCalls += 1;
+    this.entries.clear();
+  }
+}
+
+/** 可手动触发的事件源。 */
+class FakeEvents {
+  activeDocument: AutoTranslateDocument | undefined;
+  handler: ((doc: AutoTranslateDocument | undefined) => void) | undefined;
+  settingsHandler: ((changedKeys: readonly string[]) => void) | undefined;
+
+  getActiveDocument = (): AutoTranslateDocument | undefined => this.activeDocument;
+
+  onDidChangeActiveDocument = (
+    callback: (doc: AutoTranslateDocument | undefined) => void
+  ): { dispose(): void } => {
+    this.handler = callback;
+    return { dispose: () => { this.handler = undefined; } };
+  };
+
+  onDidChangeDocument = (): { dispose(): void } => ({ dispose: () => { /* 后续票处理编辑事件 */ } });
+
+  onDidChangeSettings = (
+    callback: (changedKeys: readonly string[]) => void
+  ): { dispose(): void } => {
+    this.settingsHandler = callback;
+    return { dispose: () => { this.settingsHandler = undefined; } };
+  };
+
+  asSource(): AutoTranslateEventSource {
+    return this;
+  }
+}
+
+/** 让挂起的 promise 链跑完。 */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  }
+}
+
+/** 生成 count 条注释行。 */
+function commentLines(count: number): { line: number; text: string }[] {
+  return Array.from({ length: count }, (_, i) => ({ line: i, text: `注释${i}` }));
+}
+
+function extractorOf(lines: { line: number; text: string }[]): LineExtractor {
+  return { extract: () => lines };
+}
+
+/** 按行号取出某次渲染里的浮层。 */
+function overlayAt(
+  render: { overlays: AutoTranslateOverlay[] },
+  line: number
+): AutoTranslateOverlay | undefined {
+  return render.overlays.find((o) => o.line === line);
+}
+
+// ---------------------------------------------------------------------------
+// 配置变更响应
+// ---------------------------------------------------------------------------
+
+describe("自动翻译 — 配置变更响应", () => {
+  test("关闭自动翻译时立即清除自动浮层", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    expect(world.rendered.length).toBeGreaterThan(0);
+
+    world.settings = { ...world.settings, enabled: false };
+    events.settingsHandler!(["vstranslate.autoTranslate"]);
+
+    expect(world.cleared).toEqual([DOC_A]);
+  });
+
+  test("关闭自动翻译时取消该文件的队列，不再派发新块", async () => {
+    const world = new FakeWorld();
+    world.autoComplete = false;
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(65)),
+      cache
+    );
+    controller.start();
+    await flush();
+
+    // 第一块已经派发出去。
+    expect(world.calls).toHaveLength(1);
+
+    world.settings = { ...world.settings, enabled: false };
+    events.settingsHandler!(["vstranslate.autoTranslate"]);
+
+    // 在途块跑完后不再派发新块。
+    world.complete(0);
+    await flush();
+
+    expect(world.calls).toHaveLength(1);
+  });
+
+  test("打开自动翻译时对当前活动文档跑一次自动翻译", async () => {
+    const world = new FakeWorld();
+    world.settings = { ...world.settings, enabled: false };
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    expect(world.calls).toHaveLength(0);
+
+    world.settings = { ...world.settings, enabled: true };
+    events.settingsHandler!(["vstranslate.autoTranslate"]);
+    await controller.whenIdle();
+
+    expect(world.calls).toHaveLength(1);
+    expect(world.calls[0]).toEqual([
+      { line: 0, text: "注释0" },
+      { line: 1, text: "注释1" },
+    ]);
+  });
+
+  test("改锚点或颜色时用已有浮层状态重新渲染，不重新请求", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    const callsBefore = world.calls.length;
+    const rendersBefore = world.rendered.length;
+
+    events.settingsHandler!(["vstranslate.overlayAnchor"]);
+    events.settingsHandler!(["vstranslate.overlayColor"]);
+
+    // 没有重新发请求。
+    expect(world.calls).toHaveLength(callsBefore);
+    // 但用已有的浮层状态重新渲染了。
+    expect(world.rendered.length).toBeGreaterThan(rendersBefore);
+
+    const last = world.rendered[world.rendered.length - 1];
+    expect(overlayAt(last, 0)).toEqual({ line: 0, text: "译文0", kind: "translation" });
+    expect(overlayAt(last, 1)).toEqual({ line: 1, text: "译文1", kind: "translation" });
+  });
+
+  test("改模型、endpoint 或提示词时翻译缓存整体失效", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    expect(cache.get(DOC_A, 0, "注释0")).toBe("译文0");
+
+    events.settingsHandler!(["vstranslate.ollamaModel"]);
+    expect(cache.clearCalls).toBe(1);
+    expect(cache.get(DOC_A, 0, "注释0")).toBeUndefined();
+
+    events.settingsHandler!(["vstranslate.ollamaEndpoint"]);
+    expect(cache.clearCalls).toBe(2);
+
+    events.settingsHandler!(["vstranslate.translationPrompt"]);
+    expect(cache.clearCalls).toBe(3);
+  });
+});

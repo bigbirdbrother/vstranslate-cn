@@ -5,14 +5,19 @@ import {
   getOutputChannel,
 } from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
-import { isSameAsSource } from "./translationParser";
-import {
-  CommentLine,
-  extractCommentLines,
-  expandRangeForBlocks,
-} from "./commentParser";
+import { CommentLine } from "./commentParser";
 import { getCommentSyntax } from "./languageConfig";
-import { extractStrings, StringInfo } from "./stringParser";
+import {
+  buildCommentEditTargets,
+  buildStringEditTargets,
+  buildStringOverlayLines,
+  collectCommentTargets,
+  collectStringTargets,
+  resolveManualRange,
+  selectTranslatedLines,
+  selectTranslatedStrings,
+  StringEntry,
+} from "./manualTranslation";
 import { startAutoTranslate } from "./autoTranslate/wiring";
 import { CONFIG_SECTION, relativeSettingName } from "./config";
 import { SETTING_OLLAMA_MODEL } from "./autoTranslate/constants";
@@ -41,18 +46,7 @@ async function getTranslations(
   range: vscode.Range
 ): Promise<TranslationResult | null> {
   const syntax = await getCommentSyntax(doc.languageId);
-  const blockSyntax = syntax.block;
-  let startLine = range.start.line;
-  let endLine = range.end.line;
-
-  // Expand the range to fully cover any block comments it partially touches
-  if (blockSyntax) {
-    const expanded = expandRangeForBlocks(doc, startLine, endLine, blockSyntax);
-    startLine = expanded.startLine;
-    endLine = expanded.endLine;
-  }
-
-  const lines: CommentLine[] = extractCommentLines(doc, syntax, { startLine, endLine });
+  const lines = collectCommentTargets(doc, syntax, range.start.line, range.end.line);
 
   if (lines.length === 0) { return null; }
 
@@ -63,9 +57,7 @@ async function getTranslations(
       progress.report({ message: "Translating…" });
       const originalByLine = new Map(lines.map((l) => [l.line, l.text]));
       const raw = await translateWithOllama(lines);
-      translations = raw.filter(
-        (t) => !isSameAsSource(t.text, originalByLine.get(t.line) ?? "")
-      );
+      translations = selectTranslatedLines(raw, originalByLine);
     }
   );
 
@@ -77,12 +69,6 @@ async function getTranslations(
 // String translation pipeline (separate from comments)
 // ---------------------------------------------------------------------------
 
-interface StringEntry {
-  id: number;
-  line: number;
-  info: StringInfo;
-}
-
 interface StringTranslationResult {
   entries: StringEntry[];
   translated: Map<number, string>; // id -> translated text
@@ -93,31 +79,18 @@ async function getStringTranslations(
   range: vscode.Range
 ): Promise<StringTranslationResult | null> {
   const languageId = doc.languageId;
-  const entries: StringEntry[] = [];
-  let id = 0;
-
-  for (let i = range.start.line; i <= range.end.line; i++) {
-    for (const info of extractStrings(doc.lineAt(i).text, languageId)) {
-      entries.push({ id: id++, line: i, info });
-    }
-  }
+  const entries = collectStringTargets(doc, languageId, range.start.line, range.end.line);
 
   if (entries.length === 0) { return null; }
 
-  const translated = new Map<number, string>();
+  let translated = new Map<number, string>();
   await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: "VSTranslate", cancellable: false },
     async (progress) => {
       progress.report({ message: "Translating strings…" });
       const payload = entries.map((e) => ({ line: e.id, text: e.info.text }));
       const raw = await translateWithOllama(payload);
-      const entryById = new Map(entries.map((e) => [e.id, e]));
-      for (const t of raw) {
-        const entry = entryById.get(t.line);
-        if (entry && !isSameAsSource(t.text, entry.info.text)) {
-          translated.set(t.line, t.text);
-        }
-      }
+      translated = selectTranslatedStrings(entries, raw);
     }
   );
 
@@ -132,21 +105,9 @@ function buildStringEdit(
   result: StringTranslationResult
 ): vscode.WorkspaceEdit {
   const edit = new vscode.WorkspaceEdit();
-  const entryById = new Map(result.entries.map((e) => [e.id, e]));
-  const byLine = new Map<number, { info: StringInfo; translation: string }[]>();
-  for (const [id, translation] of result.translated) {
-    const entry = entryById.get(id);
-    if (!entry) { continue; }
-    const arr = byLine.get(entry.line) ?? [];
-    arr.push({ info: entry.info, translation });
-    byLine.set(entry.line, arr);
-  }
-  for (const [line, replacements] of byLine) {
-    replacements.sort((a, b) => b.info.start - a.info.start); // right-to-left
-    for (const { info, translation } of replacements) {
-      const range = new vscode.Range(line, info.start + 1, line, info.end);
-      edit.replace(uri, range, translation);
-    }
+  for (const target of buildStringEditTargets(result.entries, result.translated)) {
+    const range = new vscode.Range(target.line, target.start, target.line, target.end);
+    edit.replace(uri, range, target.text);
   }
   return edit;
 }
@@ -154,17 +115,7 @@ function buildStringEdit(
 // Builds the overlay lines for the string overlay command.
 // Multiple strings on the same source line are joined with " | ".
 function buildStringOverlay(result: StringTranslationResult): { line: number; text: string }[] {
-  const entryById = new Map(result.entries.map((e) => [e.id, e]));
-  const byLine = new Map<number, string[]>();
-  for (const [id, translation] of result.translated) {
-    const entry = entryById.get(id);
-    if (!entry) { continue; }
-    const q = entry.info.quoteChar;
-    const arr = byLine.get(entry.line) ?? [];
-    arr.push(`${q}${translation}${q}`);
-    byLine.set(entry.line, arr);
-  }
-  return [...byLine.entries()].map(([line, texts]) => ({ line, text: texts.join(" | ") }));
+  return buildStringOverlayLines(result.entries, result.translated);
 }
 
 // Builds a WorkspaceEdit for a single document given translation results and mode.
@@ -175,26 +126,15 @@ function buildEdit(
   mode: "replace" | "insert"
 ): vscode.WorkspaceEdit {
   const edit = new vscode.WorkspaceEdit();
-  for (const t of result.translations) {
-    const info = result.infoByLine.get(t.line);
-    if (!info) { continue; }
-    const commentStart = info.prefixStart + info.prefix.length;
-    // For block comments: replace only up to the closing delimiter so it is preserved.
-    // For line comments: suffix is "" and suffixStart equals line length (same as before).
-    const contentEnd = info.suffix ? info.suffixStart : doc.lineAt(t.line).text.length;
-    const range = new vscode.Range(t.line, commentStart, t.line, contentEnd);
-    let replacement: string;
-    if (mode === "replace") {
-      // Add a trailing space before */ so the result is /* translation */ not /* translation*/
-      replacement = info.suffix ? ` ${t.text} ` : ` ${t.text}`;
-    } else {
-      // For block comments, nesting /* */ markers is not valid C/CSS syntax, so
-      // keep the original as a parenthetical rather than re-using the prefix.
-      replacement = info.suffix
-        ? ` ${t.text} (${info.text}) `
-        : ` ${t.text} ${info.prefix} ${info.text}`;
-    }
-    edit.replace(uri, range, replacement);
+  const targets = buildCommentEditTargets(
+    result.translations,
+    result.infoByLine,
+    mode,
+    (line) => doc.lineAt(line).text
+  );
+  for (const target of targets) {
+    const range = new vscode.Range(target.line, target.start, target.line, target.end);
+    edit.replace(uri, range, target.text);
   }
   return edit;
 }
@@ -242,9 +182,8 @@ async function collectFiles(uri: vscode.Uri): Promise<vscode.Uri[]> {
 
 // Returns the selection if non-empty, otherwise a range covering just the cursor line.
 function getEffectiveRange(editor: vscode.TextEditor): vscode.Range {
-  if (!editor.selection.isEmpty) { return editor.selection; }
-  const line = editor.selection.active.line;
-  return new vscode.Range(line, 0, line, editor.document.lineAt(line).text.length);
+  const range = resolveManualRange(editor.selection, (line) => editor.document.lineAt(line).text.length);
+  return new vscode.Range(range.startLine, range.startChar, range.endLine, range.endChar);
 }
 
 // Shows a hint when VS Code couldn't identify the file's language, which usually
@@ -785,9 +724,7 @@ export function activate(context: vscode.ExtensionContext): void {
             progress.report({ message: "Translating…" });
             const origByLine = new Map(lines.map((l) => [l.line, l.text]));
             const raw = await translateWithOllama(lines);
-            translations = raw.filter(
-              (t) => !isSameAsSource(t.text, origByLine.get(t.line) ?? "")
-            );
+            translations = selectTranslatedLines(raw, origByLine);
           }
         );
 

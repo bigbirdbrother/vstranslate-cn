@@ -129,6 +129,80 @@ export interface SimpleRange {
   endLine: number;
 }
 
+/** One comment line of a document, with the metadata needed to edit it. */
+export interface CommentLine extends CommentInfo {
+  line: number;
+}
+
+/**
+ * Extracts the comment lines of a document, line by line.
+ *
+ * Handles single-line comments, single-line block comments and multi-line
+ * block comments (one entry per line). Without a range the whole document is
+ * scanned; with a range only the lines inside it are scanned.
+ */
+export function extractCommentLines(
+  doc: DocLike,
+  syntax: CommentSyntax,
+  range?: SimpleRange
+): CommentLine[] {
+  const startLine = range?.startLine ?? 0;
+  const endLine = range?.endLine ?? doc.lineCount - 1;
+  const blockSyntax = syntax.block;
+  const lines: CommentLine[] = [];
+  let inBlock = false;
+  let blockClose = "";
+
+  for (let i = startLine; i <= endLine; i++) {
+    const rawLine = doc.lineAt(i).text;
+
+    if (inBlock) {
+      const closeIdx = rawLine.indexOf(blockClose);
+      if (closeIdx !== -1) {
+        inBlock = false;
+        // Content on the closing line, before the closing delimiter
+        const prefixMatch = rawLine.match(/^(\s*\*?)/);
+        const prefixStr = prefixMatch?.[1] ?? "";
+        const text = rawLine.slice(prefixStr.length, closeIdx).trim();
+        if (text.length > 0) {
+          lines.push({ line: i, text, prefix: prefixStr, prefixStart: 0, suffix: blockClose, suffixStart: closeIdx });
+        }
+      } else {
+        // Interior line: strip leading whitespace + optional * marker
+        const prefixMatch = rawLine.match(/^(\s*\*?)/);
+        const prefixStr = prefixMatch?.[1] ?? "";
+        const text = rawLine.slice(prefixStr.length).trim();
+        if (text.length > 0) {
+          lines.push({ line: i, text, prefix: prefixStr, prefixStart: 0, suffix: "", suffixStart: rawLine.length });
+        }
+      }
+      continue;
+    }
+
+    // Check for the start of a multi-line block comment (no close on the same line)
+    if (blockSyntax) {
+      const openIdx = rawLine.indexOf(blockSyntax.open);
+      if (openIdx !== -1 && rawLine.indexOf(blockSyntax.close, openIdx + blockSyntax.open.length) === -1) {
+        inBlock = true;
+        blockClose = blockSyntax.close;
+        const text = rawLine.slice(openIdx + blockSyntax.open.length).trim();
+        if (text.length > 0) {
+          lines.push({ line: i, text, prefix: blockSyntax.open, prefixStart: openIdx, suffix: "", suffixStart: rawLine.length });
+        }
+        continue;
+      }
+    }
+
+    // Single-line block comment or line comment
+    const info = extractComment(rawLine, syntax);
+    if (info && info.text.length > 0) {
+      lines.push({ line: i, ...info });
+    }
+  }
+
+  return lines;
+}
+
 // Expands a range to fully cover any multi-line block comments it touches.
 // If the range starts mid-block, the start is pulled back to the opening line.
 // If the range ends mid-block, the end is pushed forward to the closing line.

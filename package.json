@@ -15,7 +15,9 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
@@ -240,6 +242,11 @@
             "在行首显示译文，始终排在最前，不会被 Git blame 等行尾装饰挤开"
           ],
           "markdownDescription": "Where to render the translation overlay. `lineEnd` shows it after the code (may be pushed right by other end-of-line decorations such as Git blame); `lineStart` shows it at the beginning of the line so it always renders first."
+        },
+        "vstranslate.autoTranslate": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Automatically translate the comments of a file as soon as it becomes the active editor and show the translation as an inline overlay. Only applies to files on disk (not to `plaintext` files). The automatic translation never shows a progress notification — failures are written to the output channel (`VSTranslate: Show Logs`)."
         },
         "vstranslate.ollamaTimeout": {
           "type": "number",

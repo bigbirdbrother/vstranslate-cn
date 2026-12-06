@@ -27,6 +27,17 @@ export interface AutoTranslateOverlay {
   error?: string;
 }
 
+/** Minimal view of a document the controller works on. */
+export interface AutoTranslateDocument {
+  /** Stable identity of the document (the document URI as a string). */
+  uri: string;
+  /** Document scheme: file / untitled / git / output … decides eligibility. */
+  scheme: string;
+  languageId: string;
+  lineCount: number;
+  lineAt(line: number): { text: string };
+}
+
 /** Snapshot of the settings the controller needs. */
 export interface AutoTranslateSettings {
   enabled: boolean;

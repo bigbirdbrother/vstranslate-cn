@@ -25,6 +25,8 @@ const FRONTMATTER_CLOSE = ["---", "..."];
 interface FenceMarker {
   /** 围栏字符（` 或 ~）。 */
   char: string;
+  /** 围栏长度（至少 3）—— 结束标记不能比开始标记短。 */
+  length: number;
 }
 
 /** 该行 trim 后是不是只有空白字符。 */
@@ -43,7 +45,12 @@ function fenceMarkerOf(trimmed: string): FenceMarker | undefined {
   let length = 0;
   while (trimmed[length] === char) { length += 1; }
   if (length < 3) { return undefined; }
-  return { char };
+  return { char, length };
+}
+
+/** 这个标记能否结束以 `fence` 开始的围栏：同字符，且不短于开始标记。 */
+function closesFence(marker: FenceMarker, fence: FenceMarker): boolean {
+  return marker.char === fence.char && marker.length >= fence.length;
 }
 
 /**
@@ -82,9 +89,9 @@ export function extractMarkdownBodyLines(lines: string[]): MarkdownLine[] {
     const marker = fenceMarkerOf(trimmed);
 
     if (fence) {
-      // 围栏内的行都不翻译；遇到同一种围栏标记的行时围栏结束
+      // 围栏内的行都不翻译；遇到能结束围栏的标记行时围栏结束
       // （结束行本身也不翻译）。
-      if (marker && marker.char === fence.char) { fence = undefined; }
+      if (marker && closesFence(marker, fence)) { fence = undefined; }
       continue;
     }
 

@@ -1,24 +1,65 @@
 import * as vscode from "vscode";
-import { LineTranslation } from "./ollamaClient";
+import type { LineTranslation } from "./translationParser";
+import type { AutoTranslateOverlay } from "./autoTranslate/types";
+
+/** Inline overlay text longer than this is truncated with an ellipsis. */
+const MAX_INLINE_LENGTH = 120;
+
+/** Color of the "translating" placeholder. */
+const TRANSLATING_COLOR = "#9A9A9A";
+
+/** Color of the "error" placeholder. */
+const ERROR_COLOR = "#F14C4C";
+
+/** Command the error placeholder hover links to. */
+const SHOW_LOGS_COMMAND = "command:vstranslate.showLogs";
+
+/** Auto channel state of one editor. */
+interface AutoChannelState {
+  editor: vscode.TextEditor;
+  overlays: AutoTranslateOverlay[];
+}
 
 /**
  * Manages inline translation overlay decorations, similar to how GitLens
  * shows blame info after the end of a line.
+ *
+ * Two independent channels share the rendering details:
+ *
+ * - the manual channel holds the result of a manual translation; it is cleared
+ *   when the cursor moves or the selection changes;
+ * - the auto channel holds the automatic translations; it stays until it is
+ *   explicitly cleared.
+ *
+ * A manual result wins on a line it covers — the auto channel skips those
+ * lines and restores them once the manual overlay is cleared.
  */
 export class OverlayManager {
-  private decorationType: vscode.TextEditorDecorationType;
+  private manualDecorationType: vscode.TextEditorDecorationType;
+  private autoDecorationType: vscode.TextEditorDecorationType;
   private activeEditor: vscode.TextEditor | undefined;
+  /** Source lines carrying a manual overlay, per editor. */
+  private manualLines = new Map<string, Set<number>>();
+  /** Auto channel overlays, per editor — kept here so a manual clear can restore them. */
+  private autoStates = new Map<string, AutoChannelState>();
+  /** Fallback identity for editors without a document URI. */
+  private fallbackIds = new WeakMap<vscode.TextEditor, string>();
+  private fallbackCounter = 0;
 
   constructor() {
-    this.decorationType = this.createDecorationType();
+    this.manualDecorationType = this.createDecorationType();
+    this.autoDecorationType = this.createDecorationType();
 
-    // Rebuild decoration type when settings change (e.g. color update)
+    // Rebuild decoration types when settings change (e.g. color update)
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("vstranslate.overlayColor") ||
           e.affectsConfiguration("vstranslate.overlayAnchor")) {
-        this.decorationType.dispose();
-        this.decorationType = this.createDecorationType();
+        this.manualDecorationType.dispose();
+        this.manualDecorationType = this.createDecorationType();
+        this.autoDecorationType.dispose();
+        this.autoDecorationType = this.createDecorationType();
         this.clear();
+        this.renderAllAutoChannels();
       }
     });
   }
@@ -38,45 +79,202 @@ export class OverlayManager {
     translations: LineTranslation[]
   ): void {
     this.activeEditor = editor;
+    this.manualLines.set(
+      this.editorKey(editor),
+      new Set(translations.map((t) => t.line))
+    );
 
-    const config = vscode.workspace.getConfiguration("vstranslate");
-    const color = config.get<string>("overlayColor", "#4EC9B0");
-    const renderAtLineStart = config.get<string>("overlayAnchor", "lineEnd") === "lineStart";
+    const renderAtLineStart = this.isRenderAtLineStart();
+    const color = this.getOverlayColor();
 
-    const maxInlineLength = 120;
+    const decorations: vscode.DecorationOptions[] = translations.map(({ line, text }) =>
+      this.buildDecoration(
+        editor,
+        line,
+        text,
+        color,
+        renderAtLineStart,
+        new vscode.MarkdownString(`**VSTranslate**\n\n${text}`)
+      )
+    );
 
-    const decorations: vscode.DecorationOptions[] = translations.map(({ line, text }) => {
-      const lineEnd = editor.document.lineAt(line).range.end;
-      const displayText =
-        text.length > maxInlineLength ? text.slice(0, maxInlineLength) + "…" : text;
+    editor.setDecorations(this.manualDecorationType, decorations);
 
-      const contentText = renderAtLineStart
-        ? `[${displayText}]  `
-        : `  [${displayText}]`;
-      const position = renderAtLineStart
-        ? new vscode.Position(line, 0)
-        : lineEnd;
-
-      return {
-        range: new vscode.Range(position, position),
-        renderOptions: renderAtLineStart
-          ? { before: { contentText, color, fontStyle: "italic" } }
-          : { after: { contentText, color, fontStyle: "italic" } },
-        hoverMessage: new vscode.MarkdownString(`**VSTranslate**\n\n${text}`),
-      };
-    });
-
-    editor.setDecorations(this.decorationType, decorations);
+    // The manual result wins on the lines it covers, so the auto channel has
+    // to be re-rendered without them.
+    this.renderAutoChannel(editor);
   }
 
-  /** Remove all overlays from the active editor. */
+  /** Remove the manual overlays from the active editor; the auto channel stays. */
   clear(): void {
-    if (this.activeEditor) {
-      this.activeEditor.setDecorations(this.decorationType, []);
+    const editor = this.activeEditor;
+    if (!editor) { return; }
+
+    editor.setDecorations(this.manualDecorationType, []);
+    this.manualLines.delete(this.editorKey(editor));
+
+    // Restore the auto overlays the manual overlay was covering.
+    this.renderAutoChannel(editor);
+  }
+
+  /**
+   * Replace the auto channel overlays of `editor` with `overlays` and render
+   * them. Lines covered by a manual overlay are skipped.
+   */
+  showAutoOverlays(
+    editor: vscode.TextEditor,
+    overlays: AutoTranslateOverlay[]
+  ): void {
+    this.autoStates.set(this.editorKey(editor), {
+      editor,
+      overlays: [...overlays],
+    });
+    this.renderAutoChannel(editor);
+  }
+
+  /** Remove the auto channel overlays of a single editor. */
+  clearAutoOverlays(editor: vscode.TextEditor): void {
+    this.autoStates.delete(this.editorKey(editor));
+    editor.setDecorations(this.autoDecorationType, []);
+  }
+
+  /** Remove the auto channel overlays of every editor. */
+  clearAllAutoOverlays(): void {
+    for (const state of this.autoStates.values()) {
+      state.editor.setDecorations(this.autoDecorationType, []);
     }
+    this.autoStates.clear();
   }
 
   dispose(): void {
-    this.decorationType.dispose();
+    this.manualDecorationType.dispose();
+    this.autoDecorationType.dispose();
+  }
+
+  // -------------------------------------------------------------------------
+  // Rendering
+  // -------------------------------------------------------------------------
+
+  /** Render the auto channel of one editor, skipping the manually covered lines. */
+  private renderAutoChannel(editor: vscode.TextEditor): void {
+    const key = this.editorKey(editor);
+    const state = this.autoStates.get(key);
+    const manualLines = this.manualLines.get(key);
+    const renderAtLineStart = this.isRenderAtLineStart();
+
+    const overlays = (state?.overlays ?? []).filter(
+      (o) =>
+        o.line >= 0 &&
+        o.line < editor.document.lineCount &&
+        !manualLines?.has(o.line)
+    );
+
+    editor.setDecorations(
+      this.autoDecorationType,
+      overlays.map((o) => this.buildAutoDecoration(editor, o, renderAtLineStart))
+    );
+  }
+
+  /** Re-render the auto channel of every editor that has one. */
+  private renderAllAutoChannels(): void {
+    for (const state of this.autoStates.values()) {
+      this.renderAutoChannel(state.editor);
+    }
+  }
+
+  private buildAutoDecoration(
+    editor: vscode.TextEditor,
+    overlay: AutoTranslateOverlay,
+    renderAtLineStart: boolean
+  ): vscode.DecorationOptions {
+    const color =
+      overlay.kind === "error"
+        ? ERROR_COLOR
+        : overlay.kind === "translating"
+          ? TRANSLATING_COLOR
+          : this.getOverlayColor();
+
+    const hoverMessage =
+      overlay.kind === "error"
+        ? this.buildErrorHover(overlay)
+        : new vscode.MarkdownString(`**VSTranslate**\n\n${overlay.text}`);
+
+    return this.buildDecoration(
+      editor,
+      overlay.line,
+      overlay.text,
+      color,
+      renderAtLineStart,
+      hoverMessage
+    );
+  }
+
+  /** Hover of an error placeholder: the error summary plus a link to the logs. */
+  private buildErrorHover(overlay: AutoTranslateOverlay): vscode.MarkdownString {
+    const summary = overlay.error ?? overlay.text;
+    const hover = new vscode.MarkdownString(
+      `**VSTranslate**\n\n${summary}\n\n[View logs](${SHOW_LOGS_COMMAND})`
+    );
+    hover.isTrusted = { enabledCommands: ["vstranslate.showLogs"] };
+    return hover;
+  }
+
+  /** Builds one inline overlay decoration. */
+  private buildDecoration(
+    editor: vscode.TextEditor,
+    line: number,
+    text: string,
+    color: string,
+    renderAtLineStart: boolean,
+    hoverMessage: vscode.MarkdownString
+  ): vscode.DecorationOptions {
+    const displayText =
+      text.length > MAX_INLINE_LENGTH ? text.slice(0, MAX_INLINE_LENGTH) + "…" : text;
+
+    const contentText = renderAtLineStart
+      ? `[${displayText}]  `
+      : `  [${displayText}]`;
+    const position = renderAtLineStart
+      ? new vscode.Position(line, 0)
+      : editor.document.lineAt(line).range.end;
+
+    return {
+      range: new vscode.Range(position, position),
+      renderOptions: renderAtLineStart
+        ? { before: { contentText, color, fontStyle: "italic" } }
+        : { after: { contentText, color, fontStyle: "italic" } },
+      hoverMessage,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Settings and editor identity
+  // -------------------------------------------------------------------------
+
+  private getOverlayColor(): string {
+    return vscode.workspace
+      .getConfiguration("vstranslate")
+      .get<string>("overlayColor", "#4EC9B0");
+  }
+
+  private isRenderAtLineStart(): boolean {
+    return (
+      vscode.workspace
+        .getConfiguration("vstranslate")
+        .get<string>("overlayAnchor", "lineEnd") === "lineStart"
+    );
+  }
+
+  /** Stable identity of an editor, used to key the per-editor channel state. */
+  private editorKey(editor: vscode.TextEditor): string {
+    const uri = editor.document?.uri?.toString();
+    if (uri) { return uri; }
+
+    let id = this.fallbackIds.get(editor);
+    if (!id) {
+      id = `editor#${++this.fallbackCounter}`;
+      this.fallbackIds.set(editor, id);
+    }
+    return id;
   }
 }

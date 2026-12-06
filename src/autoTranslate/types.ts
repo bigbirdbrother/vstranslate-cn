@@ -1,0 +1,42 @@
+/**
+ * Pure types for the auto-translation pipeline.
+ *
+ * This module must not import vscode — the controller depends on it and has
+ * to stay unit-testable without a vscode mock.
+ */
+
+/** A source line waiting to be translated. */
+export interface AutoTranslateLine {
+  /** 0-based line number inside the document. */
+  line: number;
+  /** Original text to translate (comment body or Markdown body line). */
+  text: string;
+}
+
+/** What an auto-channel overlay represents. */
+export type OverlayKind = "translation" | "translating" | "error";
+
+/** One inline overlay rendered by the auto channel. */
+export interface AutoTranslateOverlay {
+  /** 0-based line number inside the document. */
+  line: number;
+  /** Text shown inline (translation, or the placeholder text). */
+  text: string;
+  kind: OverlayKind;
+  /** Error summary, shown on hover when kind === "error". */
+  error?: string;
+}
+
+/** Snapshot of the settings the controller needs. */
+export interface AutoTranslateSettings {
+  enabled: boolean;
+  concurrency: number;
+  requestIntervalMs: number;
+  anchor: "lineEnd" | "lineStart";
+  color: string;
+  errorColor: string;
+  /** Localized "translating" placeholder text. */
+  translatingText: string;
+  /** Localized "failed" placeholder text. */
+  failedText: string;
+}

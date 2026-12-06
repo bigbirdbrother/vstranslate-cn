@@ -246,13 +246,17 @@ export class AutoTranslateController {
       return;
     }
     // 提取期间文档被关掉了：不再为它翻译，也不把它记回来。
-    if (this.closedUris.has(doc.uri)) { return; }
+    if (this.closedUris.has(doc.uri)) {
+      this.releaseCancelSignal(doc.uri, token);
+      return;
+    }
     if (lines.length === 0) {
       // 没有待译行：仍然重建该文档的浮层状态并重渲染，把上一次的浮层与
       // 「翻译中占位」清掉 —— 否则注释被删光后旧译文会一直挂在编辑器上。
       this.overlayStates.set(doc.uri, new Map());
       this.documents.set(doc.uri, doc);
       this.render(doc);
+      this.releaseCancelSignal(doc.uri, token);
       return;
     }
 
@@ -417,10 +421,7 @@ export class AutoTranslateController {
     }
 
     // The cancel signal of this run is not needed anymore.
-    const signal = this.cancelSignals.get(doc.uri);
-    if (signal && signal.token === run.token) {
-      this.cancelSignals.delete(doc.uri);
-    }
+    this.releaseCancelSignal(doc.uri, run.token);
   }
 
   /**
@@ -500,6 +501,19 @@ export class AutoTranslateController {
   /** Whether the run with this token is still the current one of the document. */
   private isRunActive(uri: string, token: number): boolean {
     return this.runTokens.get(uri) === token;
+  }
+
+  /**
+   * Releases the cancel signal of a run.
+   *
+   * The signal belongs to the run with this token — a newer run of the same
+   * document has its own signal and is left alone.
+   */
+  private releaseCancelSignal(uri: string, token: number): void {
+    const signal = this.cancelSignals.get(uri);
+    if (signal && signal.token === token) {
+      this.cancelSignals.delete(uri);
+    }
   }
 
   /**

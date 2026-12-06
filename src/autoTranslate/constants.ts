@@ -19,10 +19,11 @@ export const EDIT_DEBOUNCE_MS = 1500;
 /**
  * 已关闭文档的标记上限 —— 超过后丢掉最旧的标记。
  *
- * 标记用来挡住「文档关了之后又被排进队列」的重译；长会话里打开的文件很多，
- * 标记不能无界增长。
+ * 标记用来挡住「文档关了之后又被排进队列」的重译。它只在排队中或运行中的
+ * 翻译还没结束时才被查到，标记太多时丢掉最旧的那个就够了；上限取 200 是
+ * 为了让长会话也不至于无界增长，同时远大于一个会话里真正会排队重译的文件数。
  */
-export const CLOSED_DOCUMENT_MARKER_LIMIT = 50;
+export const CLOSED_DOCUMENT_MARKER_LIMIT = 200;
 
 /** 配置键：自动翻译开关。 */
 export const SETTING_AUTO_TRANSLATE = fullSettingKey("autoTranslate");

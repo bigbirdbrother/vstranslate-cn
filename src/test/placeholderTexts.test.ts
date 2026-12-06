@@ -116,6 +116,20 @@ describe("占位文案本地化", () => {
       failedText: "翻译失败",
     });
   });
+
+  test("只解析出一个词时整对回退写死的中文（不出现中英混搭）", async () => {
+    const fake = new FakeLocalizer();
+    // 小模型可能把第一个词的编号原样写成字面量 N（"N|Translating"），
+    // 于是只有第二个词能被解析出来 —— 此时不能一半本地化一半回退。
+    fake.answer = () => [{ line: 2, text: "Traducción fallida" }];
+    const provider = providerOf(fake);
+
+    const texts = await provider.prefetch(ENDPOINT, MODEL);
+
+    expect(texts).toEqual(FALLBACK_PLACEHOLDER_TEXTS);
+    expect(texts.translatingText).toBe("翻译中");
+    expect(texts.failedText).toBe("翻译失败");
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -40,13 +40,23 @@ export type PlaceholderTextRequest = (
   words: { line: number; text: string }[]
 ) => Promise<LineTranslation[]>;
 
-/** 把模型的回答转成占位文案；缺失的词回退写死的中文。 */
+/**
+ * 把模型的回答转成占位文案。
+ *
+ * 两个 UI 词必须成对出现：只解析出一个时（例如小模型把第一个词的编号原样
+ * 写成字面量 "N"），整对回退写死的中文 —— 半个本地化文案配半个回退文案会
+ * 变成中英混搭，比全部回退更难读。
+ */
 function toPlaceholderTexts(translations: LineTranslation[]): PlaceholderTexts {
   const byLine = new Map(translations.map((t) => [t.line, t.text]));
-  return {
-    translatingText: byLine.get(1) ?? FALLBACK_PLACEHOLDER_TEXTS.translatingText,
-    failedText: byLine.get(2) ?? FALLBACK_PLACEHOLDER_TEXTS.failedText,
-  };
+  const translatingText = byLine.get(1);
+  const failedText = byLine.get(2);
+
+  if (!translatingText || !failedText) {
+    return FALLBACK_PLACEHOLDER_TEXTS;
+  }
+
+  return { translatingText, failedText };
 }
 
 /**

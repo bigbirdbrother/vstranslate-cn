@@ -5,6 +5,7 @@ import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
   TranslationCache,
+  TranslationCacheKey,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -81,13 +82,13 @@ class FakeCache implements TranslationCache {
     this.entries.set(FakeCache.key(uri, line, content), translation);
   }
 
-  get(uri: string, line: number, content: string): string | undefined {
-    return this.entries.get(FakeCache.key(uri, line, content));
+  get(key: TranslationCacheKey): string | undefined {
+    return this.entries.get(FakeCache.key(key.uri, key.line, key.content));
   }
 
-  set(uri: string, line: number, content: string, translation: string): void {
-    this.entries.set(FakeCache.key(uri, line, content), translation);
-    this.sets.push({ uri, line, content, translation });
+  set(key: TranslationCacheKey, translation: string): void {
+    this.entries.set(FakeCache.key(key.uri, key.line, key.content), translation);
+    this.sets.push({ uri: key.uri, line: key.line, content: key.content, translation });
   }
 
   clear(): void {

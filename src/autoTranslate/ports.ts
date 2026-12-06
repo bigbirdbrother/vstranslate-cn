@@ -44,11 +44,22 @@ export interface AutoTranslatePorts {
  * 它不是 `AutoTranslatePorts` 的一部分：缓存由控制器通过构造参数注入，
  * 实现放在 `src/autoTranslate/cache.ts`（不写磁盘、不跨重启保留）。
  */
+
+/** 一行译文的身份：文件 + 行号 + 该行内容。 */
+export interface TranslationCacheKey {
+  /** 文件 URI。 */
+  readonly uri: string;
+  /** 0 基行号。 */
+  readonly line: number;
+  /** 该行的原文内容。 */
+  readonly content: string;
+}
+
 export interface TranslationCache {
   /** 取回该行在当前内容下的译文；未命中时是 undefined。 */
-  get(uri: string, line: number, content: string): string | undefined;
+  get(key: TranslationCacheKey): string | undefined;
   /** 记下该行在当前内容下的译文。 */
-  set(uri: string, line: number, content: string, translation: string): void;
+  set(key: TranslationCacheKey, translation: string): void;
   /** 整体失效：模型、endpoint 或提示词变了时调用。 */
   clear(): void;
 }

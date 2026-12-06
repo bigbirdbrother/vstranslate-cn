@@ -4,6 +4,7 @@ import type {
   AutoTranslatePorts,
   LineExtractor,
   TranslationCache,
+  TranslationCacheKey,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -101,13 +102,13 @@ class FakeCache implements TranslationCache {
     this.entries.set(FakeCache.key(uri, line, content), translation);
   }
 
-  get(uri: string, line: number, content: string): string | undefined {
-    return this.entries.get(FakeCache.key(uri, line, content));
+  get(key: TranslationCacheKey): string | undefined {
+    return this.entries.get(FakeCache.key(key.uri, key.line, key.content));
   }
 
-  set(uri: string, line: number, content: string, translation: string): void {
-    this.entries.set(FakeCache.key(uri, line, content), translation);
-    this.sets.push({ uri, line, content, translation });
+  set(key: TranslationCacheKey, translation: string): void {
+    this.entries.set(FakeCache.key(key.uri, key.line, key.content), translation);
+    this.sets.push({ uri: key.uri, line: key.line, content: key.content, translation });
   }
 
   clear(): void {
@@ -310,11 +311,11 @@ describe("自动翻译 — 配置变更响应", () => {
     controller.start();
     await controller.whenIdle();
 
-    expect(cache.get(DOC_A, 0, "注释0")).toBe("译文0");
+    expect(cache.get({ uri: DOC_A, line: 0, content: "注释0" })).toBe("译文0");
 
     events.settingsHandler!(["vstranslate.ollamaModel"]);
     expect(cache.clearCalls).toBe(1);
-    expect(cache.get(DOC_A, 0, "注释0")).toBeUndefined();
+    expect(cache.get({ uri: DOC_A, line: 0, content: "注释0" })).toBeUndefined();
 
     events.settingsHandler!(["vstranslate.ollamaEndpoint"]);
     expect(cache.clearCalls).toBe(2);

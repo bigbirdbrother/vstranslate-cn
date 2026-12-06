@@ -225,7 +225,7 @@ export class AutoTranslateController {
     const state = new Map<number, AutoTranslateOverlay>();
     const pending: AutoTranslateLine[] = [];
     for (const line of ordered) {
-      const cached = this.cache.get(doc.uri, line.line, line.text);
+      const cached = this.cache.get({ uri: doc.uri, line: line.line, content: line.text });
       if (cached !== undefined) {
         state.set(line.line, {
           line: line.line,
@@ -502,7 +502,10 @@ export class AutoTranslateController {
 
       // 译文写回翻译缓存：下次遇到同样的内容直接复用。
       // 键用的是派发时的内容，内容变了的行之后不会误命中。
-      this.cache.set(doc.uri, translation.line, original, translation.text);
+      this.cache.set(
+        { uri: doc.uri, line: translation.line, content: original },
+        translation.text
+      );
 
       // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
       if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {

@@ -1,6 +1,8 @@
 import {
   extractComment,
+  extractCommentLines,
   expandRangeForBlocks,
+  opensUnclosedBlock,
   DocLike,
   CommentSyntax,
   COMMENT_PREFIXES,
@@ -325,5 +327,91 @@ describe("expandRangeForBlocks — both ends expand", () => {
     const r = expandRangeForBlocks(doc, 1, 2, C_BLOCK);
     expect(r.startLine).toBe(0);
     expect(r.endLine).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// extractCommentLines
+// ---------------------------------------------------------------------------
+
+describe("extractCommentLines — 逐行提取注释", () => {
+  test("提取行注释并带上行号", () => {
+    const doc = mockDoc(["const a = 1;", "// hello", "const b = 2;"]);
+    const lines = extractCommentLines(doc, syntax("javascript"));
+    expect(lines.map((l) => ({ line: l.line, text: l.text }))).toEqual([
+      { line: 1, text: "hello" },
+    ]);
+  });
+
+  test("提取行内注释", () => {
+    const doc = mockDoc(["const a = 1; // trailing"]);
+    const lines = extractCommentLines(doc, syntax("javascript"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe("trailing");
+  });
+
+  test("多行块注释逐行提取", () => {
+    const doc = mockDoc(["/*", " * first", " * second", " */", "const a = 1;"]);
+    const lines = extractCommentLines(doc, syntax("javascript"));
+    expect(lines.map((l) => ({ line: l.line, text: l.text }))).toEqual([
+      { line: 1, text: "first" },
+      { line: 2, text: "second" },
+    ]);
+  });
+
+  test("单行块注释提取为一条", () => {
+    const doc = mockDoc(["/* one liner */"]);
+    const lines = extractCommentLines(doc, syntax("javascript"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe("one liner");
+    expect(lines[0].suffix).toBe("*/");
+  });
+
+  test("没有注释时返回空数组", () => {
+    const doc = mockDoc(["const a = 1;", "const b = 2;"]);
+    expect(extractCommentLines(doc, syntax("javascript"))).toEqual([]);
+  });
+
+  test("只提取给定范围内的行", () => {
+    const doc = mockDoc(["// one", "// two", "// three"]);
+    const lines = extractCommentLines(doc, syntax("javascript"), { startLine: 1, endLine: 2 });
+    expect(lines.map((l) => l.line)).toEqual([1, 2]);
+  });
+
+  test("块注释携带编辑所需的定位信息", () => {
+    const doc = mockDoc(["/*", " * body", " */"]);
+    const lines = extractCommentLines(doc, syntax("javascript"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      line: 1,
+      text: "body",
+      prefix: " *",
+      prefixStart: 0,
+      suffix: "",
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// opensUnclosedBlock —— 块注释扫描的共享判定
+// ---------------------------------------------------------------------------
+
+describe("opensUnclosedBlock", () => {
+  const block = { open: "/*", close: "*/" };
+
+  test("开启了一个没有在本行闭合的块注释", () => {
+    expect(opensUnclosedBlock("/* 开头", block)).toBe(true);
+  });
+
+  test("本行已经闭合的块注释不算开启", () => {
+    expect(opensUnclosedBlock("/* 一行写完 */", block)).toBe(false);
+  });
+
+  test("没有块注释标记的行不算开启", () => {
+    expect(opensUnclosedBlock("// 行注释", block)).toBe(false);
+  });
+
+  test("闭合标记出现在开启标记之前不算本行闭合", () => {
+    expect(opensUnclosedBlock("*/ 结尾 /* 又开了", block)).toBe(true);
   });
 });

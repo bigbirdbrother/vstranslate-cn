@@ -1,0 +1,890 @@
+/**
+ * The controller of the automatic translation — the only new controller seam
+ * of the auto-translation pipeline.
+ *
+ * It must not import vscode: every external capability arrives through the
+ * injected ports, so the whole flow is unit-testable with fakes.
+ */
+
+import { OllamaConnectionError } from "../ollamaErrors";
+import { isSameAsSource } from "../translationParser";
+import type { LineTranslation } from "../translationParser";
+import {
+  CHUNK_SIZE,
+  CLOSED_DOCUMENT_MARKER_LIMIT,
+  EDIT_DEBOUNCE_MS,
+  SETTINGS_INVALIDATING_TRANSLATIONS,
+  SETTINGS_TOGGLING_TRANSLATION,
+} from "./constants";
+import type {
+  AutoTranslateDisposable,
+  AutoTranslateEventSource,
+  AutoTranslatePorts,
+  LineExtractor,
+  TranslationCache,
+} from "./ports";
+import type {
+  AutoTranslateDocument,
+  AutoTranslateLine,
+  AutoTranslateOverlay,
+  AutoTranslateSettings,
+} from "./types";
+
+/**
+ * File eligibility of the automatic translation: only real files on disk are
+ * translated, and files VS Code could not recognize (plaintext) are skipped.
+ */
+export function isEligibleDocument(doc: AutoTranslateDocument): boolean {
+  return doc.scheme === "file" && doc.languageId !== "plaintext";
+}
+
+/** One chunk of lines — a single request of the queue. */
+export interface LineChunk {
+  /** Zero-based chunk number, used in log messages. */
+  index: number;
+  /** The lines of this chunk, ordered by line number. */
+  lines: AutoTranslateLine[];
+}
+
+/**
+ * 一次运行（一个文档的一次自动翻译）需要的上下文。
+ *
+ * 这些值在整趟队列里一直有效，打包在一起免得队列方法带一长串参数。
+ */
+interface RunContext {
+  /** 运行代号：代号失效后不再派发新的块。 */
+  token: number;
+  /** 取消信号：resolve 之后队列立刻停止派发。 */
+  cancelled: Promise<void>;
+  /** 派发时的行内容快照 —— 在途结果回来时用它校验这一行是否还是派发时的内容。 */
+  contentSnapshot: Map<number, string>;
+  /** 本次运行还没派发出去的行 —— 派发一块就移走一块。 */
+  undispatched: Set<number>;
+}
+
+/** Outcome of translating one chunk. */
+type ChunkOutcome =
+  | { status: "ok"; translations: LineTranslation[] }
+  /** A single chunk failed — the queue continues with the next chunk. */
+  | { status: "failed"; error: string }
+  /** Ollama is unreachable — the whole queue is aborted. */
+  | { status: "aborted"; error: string };
+
+/**
+ * Splits the lines into chunks of at most CHUNK_SIZE entries, keeping the
+ * order of the lines (top to bottom).
+ */
+export function chunkLines(lines: AutoTranslateLine[]): LineChunk[] {
+  const chunks: LineChunk[] = [];
+  for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+    chunks.push({ index: chunks.length, lines: lines.slice(i, i + CHUNK_SIZE) });
+  }
+  return chunks;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Translates a document automatically and shows the result as the inline
+ * overlays of the automatic translation.
+ *
+ * The lines are translated in chunks of CHUNK_SIZE entries, dispatched from
+ * top to bottom. Every line waiting for its translation shows a 翻译中占位
+ * right away; each chunk replaces its own placeholders when it comes back.
+ *
+ * At most `settings.concurrency` chunks are in flight at the same time and
+ * two adjacent dispatches are at least `settings.requestIntervalMs`
+ * milliseconds apart. Chunks may come back out of order — each chunk only
+ * replaces its own placeholders, the document is re-rendered as a whole.
+ */
+export class AutoTranslateController {
+  /** The translation currently in flight (or the last one that ran). */
+  private pending: Promise<void> = Promise.resolve();
+  /** Subscriptions held on the event source. */
+  private disposables: AutoTranslateDisposable[] = [];
+  /**
+   * The overlays currently shown per document. The render port replaces the
+   * whole set of a document, so the controller keeps the state and re-renders
+   * it after every change.
+   */
+  private readonly overlayStates = new Map<string, Map<number, AutoTranslateOverlay>>();
+  /**
+   * The document view behind every overlay state (clearing / re-rendering).
+   */
+  private readonly documents = new Map<string, AutoTranslateDocument>();
+  /**
+   * 每个文档的运行代号：代号一旦失效（切换标签页、关闭自动翻译、同文档
+   * 重新翻译），该运行就不再派发新的块 —— 已在途的块不受影响，跑完后照样
+   * 写进翻译缓存。
+   */
+  private readonly runTokens = new Map<string, number>();
+  /**
+   * 每个文档还没派发出去的行：运行被取消时，这些行的占位会被撤掉 ——
+   * 没有译文会替换它们，占位不能一直悬着。
+   */
+  private readonly undispatchedLines = new Map<string, Set<number>>();
+  /**
+   * 每个文档当前运行的「取消信号」：取消时 resolve，唤醒正在等待并发槽位
+   * 或请求间隔的队列，让它立刻停止派发。
+   */
+  private readonly cancelSignals = new Map<string, { token: number; resolve: () => void }>();
+  /** 在途的块任务（跨运行）：`whenIdle` 要等它们跑完。 */
+  private readonly inFlightTasks = new Set<Promise<void>>();
+  /**
+   * 编辑防抖定时器（按 URI）：每次编辑都重置，停顿 EDIT_DEBOUNCE_MS 之后
+   * 触发重新提取与重译。
+   */
+  private readonly debounceTimers = new Map<string, unknown>();
+  /** 当前活动文档的 URI —— 切换标签页时用它取消上一个文件的队列。 */
+  private activeUri: string | undefined;
+  /**
+   * 已经关闭的文档：控制器不再为它保留任何东西。
+   * 同一个文件重新打开时（活动文档变化 / 编辑事件）会重新被记起。
+   */
+  private readonly closedUris = new Set<string>();
+  constructor(
+    private readonly ports: AutoTranslatePorts,
+    private readonly events: AutoTranslateEventSource,
+    private readonly extractor: LineExtractor,
+    /** 翻译缓存（会话级内存缓存）—— 通过构造参数注入，不属于端口。 */
+    private readonly cache: TranslationCache
+  ) {}
+
+  /** Subscribes to the event source and translates the current active document once. */
+  start(): void {
+    const subscription = this.events.onDidChangeActiveDocument((doc) => {
+      const nextUri = doc?.uri;
+      if (nextUri !== undefined) {
+        // 文档重新打开了（同一个文件再次成为活动文档）：不再是「已关闭」。
+        this.closedUris.delete(nextUri);
+      }
+      if (this.activeUri !== undefined && this.activeUri !== nextUri) {
+        // 切换标签页：取消上一个文件未派发的块（已在途的请求让它跑完），
+        // 并撤掉那些不会再有译文的行的占位。
+        this.cancelRun(this.activeUri);
+        this.withdrawUndispatchedPlaceholders(this.activeUri);
+      }
+      this.activeUri = nextUri;
+      this.schedule(doc);
+    });
+    if (subscription) {
+      this.disposables.push(subscription);
+    }
+
+    const settingsSubscription = this.events.onDidChangeSettings((changedKeys) => {
+      this.handleSettingsChanged(changedKeys);
+    });
+    if (settingsSubscription) {
+      this.disposables.push(settingsSubscription);
+    }
+
+    const documentSubscription = this.events.onDidChangeDocument((doc, changedLines) => {
+      this.handleDocumentChanged(doc, changedLines);
+    });
+    if (documentSubscription) {
+      this.disposables.push(documentSubscription);
+    }
+
+    const closeSubscription = this.events.onDidCloseDocument((uri) => {
+      this.handleDocumentClosed(uri);
+    });
+    if (closeSubscription) {
+      this.disposables.push(closeSubscription);
+    }
+
+    const current = this.events.getActiveDocument();
+    if (current) {
+      this.activeUri = current.uri;
+      this.schedule(current);
+    }
+  }
+
+  dispose(): void {
+    for (const disposable of this.disposables) {
+      disposable.dispose();
+    }
+    this.disposables = [];
+    for (const handle of this.debounceTimers.values()) {
+      this.ports.clearTimeout(handle);
+    }
+    this.debounceTimers.clear();
+    this.cancelAllRuns();
+  }
+
+  /** Resolves once the running translation has finished. */
+  async whenIdle(): Promise<void> {
+    for (;;) {
+      await this.pending;
+      // 被取消的运行里还有在途的块：它们跑完之后才算空闲。
+      if (this.inFlightTasks.size === 0) { break; }
+      await Promise.all([...this.inFlightTasks]);
+    }
+  }
+
+  /**
+   * Translates a single document and renders the result. Does nothing when the
+   * automatic translation is switched off or the document is not eligible.
+   */
+  async translateDocument(doc: AutoTranslateDocument): Promise<void> {
+    const settings = this.ports.getSettings();
+    if (!settings.enabled) { return; }
+    if (!isEligibleDocument(doc)) { return; }
+    // 文档已经关闭：不再为它翻译。
+    if (this.closedUris.has(doc.uri)) { return; }
+
+    // 本次运行的新代号：同一个文档的旧运行立即失效（不再派发新块）。
+    const token = this.beginRun(doc.uri);
+    const cancelled = this.registerCancelSignal(doc.uri, token);
+
+    let lines: AutoTranslateLine[];
+    try {
+      lines = await this.extractor.extract(doc);
+    } catch (err) {
+      this.ports.log(`自动翻译失败（提取待翻译行 ${doc.uri}）：${errorMessage(err)}`);
+      return;
+    }
+    // 提取期间文档被关掉了：不再为它翻译，也不把它记回来。
+    if (this.closedUris.has(doc.uri)) {
+      this.releaseCancelSignal(doc.uri, token);
+      return;
+    }
+    if (lines.length === 0) {
+      // 没有待译行：仍然重建该文档的浮层状态并重渲染，把上一次的浮层与
+      // 「翻译中占位」清掉 —— 否则注释被删光后旧译文会一直挂在编辑器上。
+      this.overlayStates.set(doc.uri, new Map());
+      this.documents.set(doc.uri, doc);
+      this.render(doc);
+      this.releaseCancelSignal(doc.uri, token);
+      return;
+    }
+
+    // The queue is dispatched from top to bottom.
+    const ordered = [...lines].sort((a, b) => a.line - b.line);
+
+    // 派发时的行内容快照：在途结果应用前用它校验该行是否还是派发时的内容。
+    const contentSnapshot = this.snapshotLineContents(doc, ordered);
+
+    // 翻译缓存：命中的行直接显示译文（不经过翻译中占位），只有未命中的行入队。
+    const state = new Map<number, AutoTranslateOverlay>();
+    const pending: AutoTranslateLine[] = [];
+    for (const line of ordered) {
+      const cached = this.cache.get({ uri: doc.uri, line: line.line, content: line.text });
+      if (cached !== undefined) {
+        state.set(line.line, {
+          line: line.line,
+          text: cached,
+          kind: "translation",
+        });
+        continue;
+      }
+      state.set(line.line, {
+        line: line.line,
+        text: settings.translatingText,
+        kind: "translating",
+      });
+      pending.push(line);
+    }
+    this.overlayStates.set(doc.uri, state);
+    this.documents.set(doc.uri, doc);
+    this.render(doc);
+
+    // 全部命中缓存时没有要派发的块：不会发任何请求。
+    const chunks = chunkLines(pending);
+    // 还没派发出去的行：运行被取消时撤掉它们的占位（不会有译文来替换）。
+    const undispatched = new Set(pending.map((line) => line.line));
+    this.undispatchedLines.set(doc.uri, undispatched);
+    if (chunks.length === 0) { return; }
+
+    await this.runQueue(doc, chunks, state, settings, {
+      token,
+      cancelled,
+      contentSnapshot,
+      undispatched,
+    });
+  }
+
+  /**
+   * Runs the chunk queue.
+   *
+   * At most `settings.concurrency` chunks are in flight at the same time;
+   * two adjacent dispatches are at least `settings.requestIntervalMs`
+   * milliseconds apart. Chunks may come back out of order — each chunk only
+   * replaces its own placeholders, the render port replaces the whole set of
+   * the document every time.
+   */
+  private async runQueue(
+    doc: AutoTranslateDocument,
+    chunks: LineChunk[],
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings,
+    run: RunContext
+  ): Promise<void> {
+    const concurrency = Math.max(1, Math.trunc(settings.concurrency) || 1);
+    const intervalMs = Math.max(0, settings.requestIntervalMs);
+
+    /** The chunks that are currently in flight. */
+    const inFlight = new Set<Promise<void>>();
+    /** The index of the next chunk to dispatch. */
+    let next = 0;
+    /** Ollama is unreachable — the whole queue is aborted. */
+    let aborted = false;
+
+    /** Applies the outcome of one chunk to the overlay state. */
+    const handleOutcome = (chunk: LineChunk, outcome: ChunkOutcome): void => {
+      if (outcome.status === "ok") {
+        this.applyTranslations(doc, chunk, outcome.translations, state, settings, run.contentSnapshot);
+      } else {
+        this.markChunkFailed(chunk, state, settings, outcome.error);
+        this.ports.log(
+          `自动翻译失败（${doc.uri} 第 ${chunk.index + 1} 块，共 ${chunk.lines.length} 行）：${outcome.error}`
+        );
+
+        if (outcome.status === "aborted") {
+          // Ollama is unreachable: abort the whole queue, every line that is
+          // not translated becomes a failed placeholder.
+          aborted = true;
+          const remaining = chunks.slice(next);
+          for (const rest of remaining) {
+            this.markChunkFailed(rest, state, settings, outcome.error);
+          }
+          const pendingLines = remaining.reduce((sum, c) => sum + c.lines.length, 0);
+          this.ports.log(
+            `自动翻译中止（${doc.uri}）：Ollama 连接失败，剩余 ${pendingLines} 行未翻译`
+          );
+        }
+      }
+
+      // The render port replaces the whole set of the document, so every change
+      // re-renders all overlays of the document.
+      this.render(doc);
+    };
+
+    /** Dispatches one chunk into a free concurrency slot. */
+    const dispatch = (chunk: LineChunk): void => {
+      // 这一块已经派发出去：它的行不再是「未派发行」。
+      for (const line of chunk.lines) {
+        run.undispatched.delete(line.line);
+      }
+      const task = this.translateChunk(chunk)
+        .then((outcome) => { handleOutcome(chunk, outcome); })
+        .catch((err) => {
+          this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
+        });
+      inFlight.add(task);
+      this.inFlightTasks.add(task);
+      const forget = (): void => {
+        inFlight.delete(task);
+        this.inFlightTasks.delete(task);
+      };
+      task.then(forget, forget);
+    };
+
+    // The dispatch cadence: two adjacent dispatches are at least intervalMs
+    // milliseconds apart. An interval of 0 does not wait at all.
+    let cadence: Promise<void> = Promise.resolve();
+
+    while (next < chunks.length) {
+      // 取消：不再派发新的块（已在途的块不受影响）。
+      if (!this.isRunActive(doc.uri, run.token)) { break; }
+
+      // Wait until a concurrency slot is free.
+      while (inFlight.size >= concurrency && !aborted) {
+        await Promise.race([...inFlight, run.cancelled]);
+        if (!this.isRunActive(doc.uri, run.token)) { break; }
+      }
+      if (aborted) { break; }
+      if (!this.isRunActive(doc.uri, run.token)) { break; }
+
+      // Wait until the interval since the last dispatch has passed.
+      await Promise.race([cadence, run.cancelled]);
+      if (aborted) { break; }
+      if (!this.isRunActive(doc.uri, run.token)) { break; }
+
+      const chunk = chunks[next];
+      next += 1;
+      dispatch(chunk);
+
+      cadence = next < chunks.length && intervalMs > 0
+        ? this.wait(intervalMs)
+        : Promise.resolve();
+    }
+
+    // Wait for the chunks that are still in flight. A cancelled run does not
+    // wait: its in-flight chunks run on their own and write their result into
+    // the translation cache.
+    if (this.isRunActive(doc.uri, run.token)) {
+      while (inFlight.size > 0) {
+        await Promise.all([...inFlight]);
+      }
+    }
+
+    // The cancel signal of this run is not needed anymore.
+    this.releaseCancelSignal(doc.uri, run.token);
+  }
+
+  /**
+   * Refreshes the placeholder texts of the already rendered overlays.
+   *
+   * The localized placeholder texts arrive asynchronously (they come from the
+   * model itself, see ADR 0001). The caller calls this once they are in, so
+   * the placeholders that are already on screen switch to the target
+   * language without retranslating anything.
+   */
+  refreshOverlayTexts(): void {
+    this.rerenderOverlays();
+  }
+
+  /**
+   * Starts a new run for a document: the previous run of that document stops
+   * dispatching new chunks immediately.
+   */
+  private beginRun(uri: string): number {
+    // 取消旧运行：新的运行会换掉整份浮层状态，旧占位不会悬着。
+    this.cancelRun(uri);
+    return this.runTokens.get(uri)!;
+  }
+
+  /**
+   * Invalidates the current run of a document: it stops dispatching new
+   * chunks, but the chunks already in flight keep running.
+   */
+  private cancelRun(uri: string): void {
+    const token = (this.runTokens.get(uri) ?? 0) + 1;
+    this.runTokens.set(uri, token);
+    const signal = this.cancelSignals.get(uri);
+    if (signal) {
+      this.cancelSignals.delete(uri);
+      signal.resolve();
+    }
+  }
+
+  /** Cancels the run of every document that has one. */
+  private cancelAllRuns(): void {
+    for (const uri of [...this.runTokens.keys()]) {
+      this.cancelRun(uri);
+    }
+  }
+
+  /**
+   * 撤掉某个文件还没派发出去的行上的「翻译中占位」。
+   *
+   * 运行被取消后，这些行不会再有译文 —— 占位不能一直悬着，
+   * 否则用户看到的就是「永远翻译中」。已经在途的块不受影响：
+   * 它们回来时照常替换自己的占位。
+   */
+  private withdrawUndispatchedPlaceholders(uri: string): void {
+    const undispatched = this.undispatchedLines.get(uri);
+    if (!undispatched) { return; }
+    const lines = [...undispatched];
+    undispatched.clear();
+    if (lines.length === 0) { return; }
+
+    const state = this.overlayStates.get(uri);
+    if (!state) { return; }
+    let changed = false;
+    for (const line of lines) {
+      const overlay = state.get(line);
+      if (overlay?.kind === "translating") {
+        state.delete(line);
+        changed = true;
+      }
+    }
+    if (!changed) { return; }
+
+    const doc = this.documents.get(uri);
+    if (!doc) { return; }
+    this.render(doc);
+  }
+
+  /** Whether the run with this token is still the current one of the document. */
+  private isRunActive(uri: string, token: number): boolean {
+    return this.runTokens.get(uri) === token;
+  }
+
+  /**
+   * Releases the cancel signal of a run.
+   *
+   * The signal belongs to the run with this token — a newer run of the same
+   * document has its own signal and is left alone.
+   */
+  private releaseCancelSignal(uri: string, token: number): void {
+    const signal = this.cancelSignals.get(uri);
+    if (signal && signal.token === token) {
+      this.cancelSignals.delete(uri);
+    }
+  }
+
+  /**
+   * Registers the cancel signal of a run: resolving it wakes up a queue that
+   * waits for a concurrency slot or for the request interval.
+   */
+  private registerCancelSignal(uri: string, token: number): Promise<void> {
+    let resolve = (): void => { /* 立即被替换 */ };
+    const promise = new Promise<void>((res) => { resolve = res; });
+    this.cancelSignals.set(uri, { token, resolve });
+    return promise;
+  }
+
+  /** Waits for the given milliseconds through the timer port (tests inject a fake timer). */
+  private wait(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.ports.setTimeout(() => resolve(), ms);
+    });
+  }
+
+  /** Queues a translation behind the running one, so the order stays stable. */
+  private schedule(doc: AutoTranslateDocument | undefined): void {
+    this.pending = this.pending.then(() => this.handleActiveDocument(doc));
+  }
+
+  private async handleActiveDocument(doc: AutoTranslateDocument | undefined): Promise<void> {
+    if (!doc) { return; }
+    try {
+      await this.translateDocument(doc);
+    } catch (err) {
+      this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * Translates one chunk. A connection failure aborts the queue, every other
+   * failure only skips the chunk.
+   */
+  private async translateChunk(chunk: LineChunk): Promise<ChunkOutcome> {
+    try {
+      const translations = await this.ports.translate(
+        chunk.lines.map((line) => ({ line: line.line, text: line.text }))
+      );
+      if (translations.length === 0) {
+        // The answer could not be parsed — the chunk failed, the queue goes on.
+        return { status: "failed", error: "响应中没有解析出任何译文" };
+      }
+      return { status: "ok", translations };
+    } catch (err) {
+      if (err instanceof OllamaConnectionError) {
+        return { status: "aborted", error: errorMessage(err) };
+      }
+      return { status: "failed", error: errorMessage(err) };
+    }
+  }
+
+  /** Replaces the placeholders of a chunk with the translations it returned. */
+  private applyTranslations(
+    doc: AutoTranslateDocument,
+    chunk: LineChunk,
+    translations: LineTranslation[],
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings,
+    contentSnapshot: Map<number, string>
+  ): void {
+    const originalByLine = new Map(chunk.lines.map((line) => [line.line, line.text]));
+    const translated = new Set<number>();
+
+    for (const translation of translations) {
+      const original = originalByLine.get(translation.line);
+      if (original === undefined) {
+        // The model answered with a line that does not belong to this chunk.
+        continue;
+      }
+      translated.add(translation.line);
+
+      // A translation identical to the source adds nothing to the line.
+      if (isSameAsSource(translation.text, original)) {
+        state.delete(translation.line);
+        // 无需翻译的行不进翻译缓存。
+        continue;
+      }
+
+      // 译文写回翻译缓存：下次遇到同样的内容直接复用。
+      // 键用的是派发时的内容，内容变了的行之后不会误命中。
+      this.cache.set(
+        { uri: doc.uri, line: translation.line, content: original },
+        translation.text
+      );
+
+      // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
+      if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {
+        continue;
+      }
+
+      state.set(translation.line, {
+        line: translation.line,
+        text: translation.text,
+        kind: "translation",
+      });
+    }
+
+    // Lines of the chunk the model did not translate must not stay in the
+    // 翻译中占位 state forever — they become failed placeholders.
+    for (const line of chunk.lines) {
+      if (!translated.has(line.line)) {
+        state.set(line.line, {
+          line: line.line,
+          text: settings.failedText,
+          kind: "error",
+          error: "响应中没有该行的译文",
+        });
+      }
+    }
+  }
+
+  /**
+   * 记录每一条注释行当前的源码行内容 —— 在途结果应用前用它校验这一行
+   * 是否还是派发时的内容。
+   */
+  private snapshotLineContents(
+    doc: AutoTranslateDocument,
+    lines: AutoTranslateLine[]
+  ): Map<number, string> {
+    const snapshot = new Map<number, string>();
+    for (const line of lines) {
+      const text = this.currentLineText(doc, line.line);
+      if (text !== undefined) { snapshot.set(line.line, text); }
+    }
+    return snapshot;
+  }
+
+  /** 读取某一行当前的源码行内容；行不存在时是 undefined。 */
+  private currentLineText(doc: AutoTranslateDocument, line: number): string | undefined {
+    try {
+      return doc.lineAt(line).text;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 这一行在派发之后是否还是派发时的内容。 */
+  private lineContentUnchanged(
+    doc: AutoTranslateDocument,
+    line: number,
+    contentSnapshot: Map<number, string>
+  ): boolean {
+    const dispatched = contentSnapshot.get(line);
+    if (dispatched === undefined) { return false; }
+    const current = this.currentLineText(doc, line);
+    return current !== undefined && current === dispatched;
+  }
+
+  /** Turns every line of a chunk into a failed placeholder. */
+  private markChunkFailed(
+    chunk: LineChunk,
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings,
+    error: string
+  ): void {
+    for (const line of chunk.lines) {
+      state.set(line.line, {
+        line: line.line,
+        text: settings.failedText,
+        kind: "error",
+        error,
+      });
+    }
+  }
+
+  /**
+   * Reacts to an edit of a document.
+   *
+   * The affected lines switch to the 翻译中占位 right away: the old
+   * translation belongs to the text before the edit and must not be shown
+   * any more. The chunks of the file that are not dispatched yet are
+   * cancelled, and the document is translated again once the user stops
+   * typing for EDIT_DEBOUNCE_MS milliseconds.
+   */
+  private handleDocumentChanged(
+    doc: AutoTranslateDocument,
+    changedLines: readonly number[]
+  ): void {
+    // 文档重新打开了（能编辑就说明它没关着）。
+    this.closedUris.delete(doc.uri);
+
+    const settings = this.ports.getSettings();
+    if (!settings.enabled) { return; }
+    if (!isEligibleDocument(doc)) { return; }
+
+    // 编辑：该文件未派发的块不再派发（已在途的块不打断，跑完仍写翻译缓存）。
+    // 占位先留着：防抖之后马上重译，新的运行会换掉它们。
+    this.cancelRun(doc.uri);
+
+    // 受影响的行立刻换成翻译中占位（不显示过时译文）。
+    const state = this.overlayStates.get(doc.uri);
+    if (state) {
+      this.documents.set(doc.uri, doc);
+      let touched = false;
+      for (const line of changedLines) {
+        if (!state.has(line)) { continue; }
+        state.set(line, {
+          line,
+          text: settings.translatingText,
+          kind: "translating",
+        });
+        touched = true;
+      }
+      if (touched) {
+        this.render(doc);
+      }
+    }
+
+    // 防抖：每次编辑都重置计时器，停顿之后重新提取并重译。
+    this.scheduleDebounced(doc);
+  }
+
+  /**
+   * Schedules the retranslation of an edited document.
+   *
+   * Every edit resets the timer: the document is translated again only after
+   * the user stopped typing for EDIT_DEBOUNCE_MS milliseconds.
+   */
+  private scheduleDebounced(doc: AutoTranslateDocument): void {
+    if (this.debounceTimers.has(doc.uri)) {
+      this.ports.clearTimeout(this.debounceTimers.get(doc.uri));
+    }
+    const handle = this.ports.setTimeout(() => {
+      this.debounceTimers.delete(doc.uri);
+      this.schedule(doc);
+    }, EDIT_DEBOUNCE_MS);
+    this.debounceTimers.set(doc.uri, handle);
+  }
+
+  /**
+   * Reacts to a document being closed.
+   *
+   * The controller drops everything it holds for that document: the document
+   * view, the inline overlays' state and the not-yet-dispatched lines. A
+   * pending debounced retranslation is dropped as well — otherwise it would
+   * pull the closed document back in.
+   *
+   * The inline overlays themselves are cleared by the overlay manager, which
+   * keeps its own state for the same document — each side cleans up its own.
+   */
+  private handleDocumentClosed(uri: string): void {
+    // 记住它：重新打开之前不再为它翻译。
+    this.closedUris.add(uri);
+    // 标记只保留最近的若干个：长会话里不至于无界增长。
+    while (this.closedUris.size > CLOSED_DOCUMENT_MARKER_LIMIT) {
+      const oldest = this.closedUris.values().next().value;
+      if (oldest === undefined) { break; }
+      this.closedUris.delete(oldest);
+    }
+
+    // 挂起的防抖重译作废。
+    const timer = this.debounceTimers.get(uri);
+    if (timer !== undefined) {
+      this.ports.clearTimeout(timer);
+      this.debounceTimers.delete(uri);
+    }
+
+    // 取消该文件正在进行的运行（整个文档都被丢掉，不用单独撤占位）。
+    this.cancelRun(uri);
+
+    // 清掉控制器为它保留的一切。
+    this.documents.delete(uri);
+    this.forgetDocument(uri);
+  }
+
+  /**
+   * Reacts to a configuration change.
+   *
+   * - `autoTranslate` off: the auto overlays are cleared right away and the
+   *   queues are cancelled.
+   * - `autoTranslate` on: the active document is translated once.
+   * - `overlayAnchor` / `overlayColor`: nothing to do here — the appearance
+   *   of the inline overlays is the OverlayManager's business, it re-renders
+   *   them itself. No request is sent either way.
+   * - `ollamaModel` / `ollamaEndpoint` / `translationPrompt`: the translation
+   *   cache is invalidated, the old translations no longer apply.
+   */
+  private handleSettingsChanged(changedKeys: readonly string[]): void {
+    const keys = new Set(changedKeys);
+    const settings = this.ports.getSettings();
+
+    if (
+      SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) &&
+      !settings.enabled
+    ) {
+      // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列
+      // （浮层整体清掉，占位不会悬着）。
+      this.cancelAllRuns();
+      this.clearOverlays({ forgetDocuments: true });
+    }
+
+    if (SETTINGS_INVALIDATING_TRANSLATIONS.some((key) => keys.has(key))) {
+      // 翻译条件变了：翻译缓存整体失效。
+      this.cache.clear();
+      // 已渲染的译文是按旧配置翻译的，对新配置已经过时 —— 撤掉它们。
+      // 不为此自动发起新请求：用户下一次编辑或切换标签页时自然会重译。
+      this.clearOverlays({ forgetDocuments: false });
+    }
+
+    if (SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) && settings.enabled) {
+      // 打开自动翻译：对当前活动文档跑一次自动翻译。
+      const doc = this.events.getActiveDocument();
+      if (doc) {
+        this.schedule(doc);
+      }
+    }
+  }
+
+  /**
+   * 清掉某个文档的浮层状态与未派发行的记录。
+   *
+   * 文档视图本身要不要一起忘掉，由调用方决定（关闭自动翻译时忘掉，
+   * 翻译条件变了时留着）。
+   */
+  private forgetDocument(uri: string): void {
+    this.overlayStates.delete(uri);
+    this.undispatchedLines.delete(uri);
+  }
+
+  /**
+   * 清掉已渲染的行内浮层。
+   *
+   * `forgetDocuments` 为真时连文档视图一起忘掉（关闭自动翻译时），
+   * 否则只撤掉浮层、文档还在（翻译条件变了时：旧译文对新配置已经过时，
+   * 但文档本身仍然开着）。
+   */
+  private clearOverlays(options: { forgetDocuments: boolean }): void {
+    for (const [uri, doc] of [...this.documents]) {
+      this.ports.clearOverlays(doc);
+      this.forgetDocument(uri);
+    }
+    if (options.forgetDocuments) {
+      this.documents.clear();
+    }
+  }
+
+  /** Renders the existing overlay states again (new look, no new request). */
+  private rerenderOverlays(): void {
+    for (const doc of this.documents.values()) {
+      this.render(doc);
+    }
+  }
+
+  /** Renders the whole overlay set of a document (replace-all semantics). */
+  private render(doc: AutoTranslateDocument): void {
+    const state = this.overlayStates.get(doc.uri);
+    const overlays = [...(state?.values() ?? [])]
+      .sort((a, b) => a.line - b.line)
+      .map((overlay) => this.withCurrentPlaceholderText(overlay));
+    this.ports.renderOverlays(doc, overlays);
+  }
+
+  /**
+   * Replaces the placeholder text of an overlay with the current one.
+   *
+   * The placeholder texts are localized by the model itself and arrive
+   * asynchronously (ADR 0001), so they are resolved when the overlay is
+   * rendered — never frozen at the start of the translation.
+   */
+  private withCurrentPlaceholderText(overlay: AutoTranslateOverlay): AutoTranslateOverlay {
+    if (overlay.kind === "translating") {
+      return { ...overlay, text: this.ports.getSettings().translatingText };
+    }
+    if (overlay.kind === "error") {
+      return { ...overlay, text: this.ports.getSettings().failedText };
+    }
+    return overlay;
+  }
+}

@@ -1,13 +1,21 @@
 import * as vscode from "vscode";
-import { translateWithOllama, getOllamaModels, getOutputChannel } from "./ollamaClient";
-import { OverlayManager } from "./overlayManager";
 import {
-  CommentInfo,
-  extractComment,
+  translateWithOllama,
+  getOllamaModels,
+  getOutputChannel,
+} from "./ollamaClient";
+import { OverlayManager } from "./overlayManager";
+import { isSameAsSource } from "./translationParser";
+import {
+  CommentLine,
+  extractCommentLines,
   expandRangeForBlocks,
 } from "./commentParser";
 import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
+import { startAutoTranslate } from "./autoTranslate/wiring";
+import { CONFIG_SECTION, relativeSettingName } from "./config";
+import { SETTING_OLLAMA_MODEL } from "./autoTranslate/constants";
 
 // Binary file extensions to skip — everything else is fair game.
 const BINARY_EXTENSIONS = new Set([
@@ -20,13 +28,9 @@ const BINARY_EXTENSIONS = new Set([
   "vsix", "wasm", "pyc", "class", "jar",
 ]);
 
-interface LineInfo extends CommentInfo {
-  line: number;
-}
-
 type TranslationResult = {
   translations: { line: number; text: string }[];
-  infoByLine: Map<number, LineInfo>;
+  infoByLine: Map<number, CommentLine>;
 };
 
 // Extracts comments from the given range of a document and sends them to Ollama.
@@ -38,64 +42,17 @@ async function getTranslations(
 ): Promise<TranslationResult | null> {
   const syntax = await getCommentSyntax(doc.languageId);
   const blockSyntax = syntax.block;
-  const lines: LineInfo[] = [];
-  let inBlock = false;
-  let blockClose = "";
+  let startLine = range.start.line;
+  let endLine = range.end.line;
 
   // Expand the range to fully cover any block comments it partially touches
   if (blockSyntax) {
-    const { startLine, endLine } = expandRangeForBlocks(doc, range.start.line, range.end.line, blockSyntax);
-    if (startLine !== range.start.line || endLine !== range.end.line) {
-      range = new vscode.Range(startLine, 0, endLine, doc.lineAt(endLine).text.length);
-    }
+    const expanded = expandRangeForBlocks(doc, startLine, endLine, blockSyntax);
+    startLine = expanded.startLine;
+    endLine = expanded.endLine;
   }
 
-  for (let i = range.start.line; i <= range.end.line; i++) {
-    const rawLine = doc.lineAt(i).text;
-
-    if (inBlock) {
-      const closeIdx = rawLine.indexOf(blockClose);
-      if (closeIdx !== -1) {
-        inBlock = false;
-        // Content on the closing line, before the closing delimiter
-        const prefixMatch = rawLine.match(/^(\s*\*?)/);
-        const prefixStr = prefixMatch?.[1] ?? "";
-        const text = rawLine.slice(prefixStr.length, closeIdx).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: prefixStr, prefixStart: 0, suffix: blockClose, suffixStart: closeIdx });
-        }
-      } else {
-        // Interior line: strip leading whitespace + optional * marker
-        const prefixMatch = rawLine.match(/^(\s*\*?)/);
-        const prefixStr = prefixMatch?.[1] ?? "";
-        const text = rawLine.slice(prefixStr.length).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: prefixStr, prefixStart: 0, suffix: "", suffixStart: rawLine.length });
-        }
-      }
-      continue;
-    }
-
-    // Check for the start of a multi-line block comment (no close on the same line)
-    if (blockSyntax) {
-      const openIdx = rawLine.indexOf(blockSyntax.open);
-      if (openIdx !== -1 && rawLine.indexOf(blockSyntax.close, openIdx + blockSyntax.open.length) === -1) {
-        inBlock = true;
-        blockClose = blockSyntax.close;
-        const text = rawLine.slice(openIdx + blockSyntax.open.length).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: blockSyntax.open, prefixStart: openIdx, suffix: "", suffixStart: rawLine.length });
-        }
-        continue;
-      }
-    }
-
-    // Single-line block comment or line comment
-    const info = extractComment(rawLine, syntax);
-    if (info && info.text.length > 0) {
-      lines.push({ line: i, ...info });
-    }
-  }
+  const lines: CommentLine[] = extractCommentLines(doc, syntax, { startLine, endLine });
 
   if (lines.length === 0) { return null; }
 
@@ -107,7 +64,7 @@ async function getTranslations(
       const originalByLine = new Map(lines.map((l) => [l.line, l.text]));
       const raw = await translateWithOllama(lines);
       translations = raw.filter(
-        (t) => t.text.toLowerCase() !== (originalByLine.get(t.line) ?? "").toLowerCase()
+        (t) => !isSameAsSource(t.text, originalByLine.get(t.line) ?? "")
       );
     }
   );
@@ -157,7 +114,7 @@ async function getStringTranslations(
       const entryById = new Map(entries.map((e) => [e.id, e]));
       for (const t of raw) {
         const entry = entryById.get(t.line);
-        if (entry && t.text.toLowerCase() !== entry.info.text.toLowerCase()) {
+        if (entry && !isSameAsSource(t.text, entry.info.text)) {
           translated.set(t.line, t.text);
         }
       }
@@ -300,6 +257,10 @@ function warnIfUnrecognized(doc: vscode.TextDocument): void {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// 自动翻译的接线（自动翻译的行内浮层）
+// ---------------------------------------------------------------------------
 
 export function activate(context: vscode.ExtensionContext): void {
   const overlayManager = new OverlayManager();
@@ -758,7 +719,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const currentModel = vscode.workspace.getConfiguration("vstranslate").get<string>("ollamaModel", "");
+      const currentModel = vscode.workspace
+        .getConfiguration(CONFIG_SECTION)
+        .get<string>(relativeSettingName(SETTING_OLLAMA_MODEL), "");
       const items = models!.map((name) => ({
         label: name,
         description: name === currentModel ? "current" : undefined,
@@ -767,7 +730,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const pick = await vscode.window.showQuickPick(items, { placeHolder: "Select an Ollama model" });
       if (!pick) { return; }
 
-      await vscode.workspace.getConfiguration("vstranslate").update("ollamaModel", pick.label, vscode.ConfigurationTarget.Global);
+      await vscode.workspace
+        .getConfiguration(CONFIG_SECTION)
+        .update(relativeSettingName(SETTING_OLLAMA_MODEL), pick.label, vscode.ConfigurationTarget.Global);
       vscode.window.showInformationMessage(`VSTranslate: Model set to "${pick.label}".`);
     }
   );
@@ -821,7 +786,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const origByLine = new Map(lines.map((l) => [l.line, l.text]));
             const raw = await translateWithOllama(lines);
             translations = raw.filter(
-              (t) => t.text.toLowerCase() !== (origByLine.get(t.line) ?? "").toLowerCase()
+              (t) => !isSameAsSource(t.text, origByLine.get(t.line) ?? "")
             );
           }
         );
@@ -864,6 +829,12 @@ export function activate(context: vscode.ExtensionContext): void {
     () => getOutputChannel().show(true)
   );
 
+  // -------------------------------------------------------------------------
+  // 自动翻译的接线（自动翻译的行内浮层）
+  // -------------------------------------------------------------------------
+
+  const autoTranslate = startAutoTranslate(overlayManager);
+
   context.subscriptions.push(
     translateCommand,
     replaceCommand,
@@ -883,7 +854,8 @@ export function activate(context: vscode.ExtensionContext): void {
     translateRawCommand,
     showLogsCommand,
     selectionChangeListener,
-    overlayManager
+    overlayManager,
+    autoTranslate
   );
 }
 

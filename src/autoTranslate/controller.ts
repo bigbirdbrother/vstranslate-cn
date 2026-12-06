@@ -14,8 +14,6 @@ import {
   SETTING_AUTO_TRANSLATE,
   SETTING_OLLAMA_ENDPOINT,
   SETTING_OLLAMA_MODEL,
-  SETTING_OVERLAY_ANCHOR,
-  SETTING_OVERLAY_COLOR,
   SETTING_TRANSLATION_PROMPT,
 } from "./constants";
 import type {
@@ -651,8 +649,9 @@ export class AutoTranslateController {
    * - `autoTranslate` off: the auto overlays are cleared right away and the
    *   queues are cancelled.
    * - `autoTranslate` on: the active document is translated once.
-   * - `overlayAnchor` / `overlayColor`: the existing overlays are re-rendered
-   *   with the new look, no request is sent.
+   * - `overlayAnchor` / `overlayColor`: nothing to do here — the appearance
+   *   of the inline overlays is the OverlayManager's business, it re-renders
+   *   them itself. No request is sent either way.
    * - `ollamaModel` / `ollamaEndpoint` / `translationPrompt`: the translation
    *   cache is invalidated, the old translations no longer apply.
    */
@@ -664,11 +663,6 @@ export class AutoTranslateController {
       // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列。
       this.cancelAllRuns();
       this.clearAllOverlays();
-    }
-
-    if (keys.has(SETTING_OVERLAY_ANCHOR) || keys.has(SETTING_OVERLAY_COLOR)) {
-      // 锚点或颜色变了：用已有的浮层状态重新渲染，不重新请求。
-      this.rerenderOverlays();
     }
 
     if (

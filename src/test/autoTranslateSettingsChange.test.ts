@@ -258,7 +258,7 @@ describe("自动翻译 — 配置变更响应", () => {
     ]);
   });
 
-  test("改锚点或颜色时用已有浮层状态重新渲染，不重新请求", async () => {
+  test("改锚点或颜色不会重新请求翻译", async () => {
     const world = new FakeWorld();
     const cache = new FakeCache();
     const events = new FakeEvents();
@@ -274,19 +274,36 @@ describe("自动翻译 — 配置变更响应", () => {
     await controller.whenIdle();
 
     const callsBefore = world.calls.length;
-    const rendersBefore = world.rendered.length;
 
     events.settingsHandler!(["vstranslate.overlayAnchor"]);
     events.settingsHandler!(["vstranslate.overlayColor"]);
 
     // 没有重新发请求。
     expect(world.calls).toHaveLength(callsBefore);
-    // 但用已有的浮层状态重新渲染了。
-    expect(world.rendered.length).toBeGreaterThan(rendersBefore);
+  });
 
-    const last = world.rendered[world.rendered.length - 1];
-    expect(overlayAt(last, 0)).toEqual({ line: 0, text: "译文0", kind: "translation" });
-    expect(overlayAt(last, 1)).toEqual({ line: 1, text: "译文1", kind: "translation" });
+  test("改锚点或颜色不由控制器重渲染（由 OverlayManager 负责）", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    const rendersBefore = world.rendered.length;
+
+    events.settingsHandler!(["vstranslate.overlayAnchor"]);
+    events.settingsHandler!(["vstranslate.overlayColor"]);
+
+    // 控制器不重复渲染：新外观由 OverlayManager 那边负责。
+    expect(world.rendered).toHaveLength(rendersBefore);
   });
 
   test("改模型、endpoint 或提示词时翻译缓存整体失效", async () => {
@@ -341,7 +358,7 @@ describe("自动翻译 — 配置变更响应", () => {
     expect(world.cleared).toEqual([DOC_A]);
 
     // 旧译文不会在之后的重渲染里回来。
-    events.settingsHandler!(["vstranslate.overlayAnchor"]);
+    controller.refreshOverlayTexts();
     const last = world.rendered[world.rendered.length - 1];
     expect(last.overlays).toEqual([]);
   });

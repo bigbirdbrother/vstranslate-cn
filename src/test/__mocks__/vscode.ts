@@ -49,8 +49,14 @@ export interface ConfigurationChangeEvent {
   affectsConfiguration(section: string): boolean;
 }
 
+/** 文档关闭事件里的最小文档视图。 */
+export interface ClosableDocument {
+  uri: { toString(): string };
+}
+
 const configValues = new Map<string, unknown>();
 const configurationListeners: ((e: ConfigurationChangeEvent) => void)[] = [];
+const documentCloseListeners: ((doc: ClosableDocument) => void)[] = [];
 const disposedDecorationTypes = new Set<string>();
 let decorationCounter = 0;
 
@@ -71,6 +77,16 @@ export const workspace = {
       dispose() {
         const index = configurationListeners.indexOf(listener);
         if (index !== -1) { configurationListeners.splice(index, 1); }
+      },
+    };
+  },
+
+  onDidCloseTextDocument(listener: (doc: ClosableDocument) => void) {
+    documentCloseListeners.push(listener);
+    return {
+      dispose() {
+        const index = documentCloseListeners.indexOf(listener);
+        if (index !== -1) { documentCloseListeners.splice(index, 1); }
       },
     };
   },
@@ -112,9 +128,18 @@ export function __fireConfigurationChange(affectedSections: string[]): void {
   }
 }
 
+/** Fires the document-close listeners for the given URI. */
+export function __fireDocumentClose(uri: string): void {
+  const doc: ClosableDocument = { uri: { toString: () => uri } };
+  for (const listener of [...documentCloseListeners]) {
+    listener(doc);
+  }
+}
+
 /** Clears configuration values and listeners between tests. */
 export function __resetMock(): void {
   configValues.clear();
   configurationListeners.length = 0;
+  documentCloseListeners.length = 0;
   disposedDecorationTypes.clear();
 }

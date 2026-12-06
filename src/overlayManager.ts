@@ -64,6 +64,21 @@ export class OverlayManager {
         this.renderAllAutoChannels();
       }
     });
+
+    // A closed document's overlays are gone with it — drop the state so the
+    // manager does not keep the closed editor alive.
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      this.forgetDocument(doc.uri.toString());
+    });
+  }
+
+  /** Drops every piece of state held for a document (by its URI). */
+  private forgetDocument(uri: string): void {
+    this.autoStates.delete(uri);
+    this.manualLines.delete(uri);
+    if (this.activeEditor?.document?.uri?.toString() === uri) {
+      this.activeEditor = undefined;
+    }
   }
 
   private createDecorationType(): vscode.TextEditorDecorationType {

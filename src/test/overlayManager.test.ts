@@ -3,6 +3,7 @@ import { OverlayManager } from "../overlayManager";
 import type { AutoTranslateOverlay } from "../autoTranslate/types";
 import {
   __fireConfigurationChange,
+  __fireDocumentClose,
   __isDecorationTypeDisposed,
   __resetMock,
   __setConfigValue,
@@ -20,6 +21,8 @@ interface FakeEditor {
   };
   /** Decorations currently applied, keyed by the decoration type they belong to. */
   decorations: Map<vscode.TextEditorDecorationType, vscode.DecorationOptions[]>;
+  /** setDecorations 被调用的次数。 */
+  setDecorationCalls: number;
   setDecorations(
     type: vscode.TextEditorDecorationType,
     options: vscode.DecorationOptions[]
@@ -28,7 +31,8 @@ interface FakeEditor {
 
 function fakeEditor(uri: string, lines: string[]): FakeEditor {
   const decorations = new Map<vscode.TextEditorDecorationType, vscode.DecorationOptions[]>();
-  return {
+  let setDecorationCalls = 0;
+  const editor: FakeEditor = {
     document: {
       uri: { toString: () => uri },
       lineCount: lines.length,
@@ -44,10 +48,13 @@ function fakeEditor(uri: string, lines: string[]): FakeEditor {
       },
     },
     decorations,
+    get setDecorationCalls() { return setDecorationCalls; },
     setDecorations: (type, options) => {
+      setDecorationCalls += 1;
       decorations.set(type, options);
     },
   };
+  return editor;
 }
 
 function asEditor(fake: FakeEditor): vscode.TextEditor {
@@ -208,6 +215,45 @@ describe("OverlayManager — 自动翻译的行内浮层", () => {
 
     expect(renderedTexts(first)).toEqual([]);
     expect(renderedTexts(second)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 文档关闭时的状态清理
+// ---------------------------------------------------------------------------
+
+describe("OverlayManager — 文档关闭时清理状态", () => {
+  test("文档关闭后不再持有该文档的行内浮层状态", () => {
+    const manager = new OverlayManager();
+    const editor = fakeEditor("file:///a.ts", ["// a"]);
+
+    manager.showAutoOverlays(asEditor(editor), [autoOverlay({ line: 0, text: "自动译文" })]);
+    const callsBefore = editor.setDecorationCalls;
+
+    // 文档关闭：状态（含已关闭编辑器的引用）被丢掉。
+    __fireDocumentClose("file:///a.ts");
+
+    // 配置变化会重绘所有还留着的行内浮层：已关闭的编辑器不该再被触碰。
+    __setConfigValue("vstranslate.overlayColor", "#FF0000");
+    __fireConfigurationChange(["vstranslate.overlayColor"]);
+
+    expect(editor.setDecorationCalls).toBe(callsBefore);
+  });
+
+  test("文档关闭后清掉手动翻译的行号集合", () => {
+    const manager = new OverlayManager();
+    const first = fakeEditor("file:///a.ts", ["// a"]);
+
+    manager.showTranslation(asEditor(first), [{ line: 0, text: "手动译文" }]);
+
+    // 文档关闭：手动翻译的行号集合被丢掉。
+    __fireDocumentClose("file:///a.ts");
+
+    // 同一文件重新打开：自动翻译的行内浮层不再被旧的手动翻译挡住。
+    const reopened = fakeEditor("file:///a.ts", ["// a"]);
+    manager.showAutoOverlays(asEditor(reopened), [autoOverlay({ line: 0, text: "自动译文" })]);
+
+    expect(renderedTexts(reopened)).toEqual(["  [自动译文]"]);
   });
 });
 

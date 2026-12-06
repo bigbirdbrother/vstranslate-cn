@@ -69,6 +69,11 @@ function errorMessage(err: unknown): string {
  * The lines are translated in chunks of CHUNK_SIZE entries, dispatched from
  * top to bottom. Every line waiting for its translation shows a 翻译中占位
  * right away; each chunk replaces its own placeholders when it comes back.
+ *
+ * At most `settings.concurrency` chunks are in flight at the same time and
+ * two adjacent dispatches are at least `settings.requestIntervalMs`
+ * milliseconds apart. Chunks may come back out of order — each chunk only
+ * replaces its own placeholders, the document is re-rendered as a whole.
  */
 export class AutoTranslateController {
   /** The translation currently in flight (or the last one that ran). */
@@ -149,10 +154,36 @@ export class AutoTranslateController {
     this.overlayStates.set(doc.uri, state);
     this.render(doc);
 
-    for (const chunk of chunks) {
-      const outcome = await this.translateChunk(chunk);
-      let aborted = false;
+    await this.runQueue(doc, chunks, state, settings);
+  }
 
+  /**
+   * Runs the chunk queue.
+   *
+   * At most `settings.concurrency` chunks are in flight at the same time;
+   * two adjacent dispatches are at least `settings.requestIntervalMs`
+   * milliseconds apart. Chunks may come back out of order — each chunk only
+   * replaces its own placeholders, the render port replaces the whole set of
+   * the document every time.
+   */
+  private async runQueue(
+    doc: AutoTranslateDocument,
+    chunks: LineChunk[],
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings
+  ): Promise<void> {
+    const concurrency = Math.max(1, Math.trunc(settings.concurrency) || 1);
+    const intervalMs = Math.max(0, settings.requestIntervalMs);
+
+    /** The chunks that are currently in flight. */
+    const inFlight = new Set<Promise<void>>();
+    /** The index of the next chunk to dispatch. */
+    let next = 0;
+    /** Ollama is unreachable — the whole queue is aborted. */
+    let aborted = false;
+
+    /** Applies the outcome of one chunk to the overlay state. */
+    const handleOutcome = (chunk: LineChunk, outcome: ChunkOutcome): void => {
       if (outcome.status === "ok") {
         this.applyTranslations(chunk, outcome.translations, state, settings);
       } else {
@@ -163,8 +194,9 @@ export class AutoTranslateController {
 
         if (outcome.status === "aborted") {
           // Ollama is unreachable: abort the whole queue, every line that is
-          // still untranslated becomes a failed placeholder.
-          const remaining = chunks.slice(chunk.index + 1);
+          // not translated becomes a failed placeholder.
+          aborted = true;
+          const remaining = chunks.slice(next);
           for (const rest of remaining) {
             this.markChunkFailed(rest, state, settings, outcome.error);
           }
@@ -172,16 +204,61 @@ export class AutoTranslateController {
           this.ports.log(
             `自动翻译中止（${doc.uri}）：Ollama 连接失败，剩余 ${pendingLines} 行未翻译`
           );
-          aborted = true;
         }
       }
 
       // The render port replaces the whole set of the document, so every change
       // re-renders all overlays of the document.
       this.render(doc);
+    };
 
+    /** Dispatches one chunk into a free concurrency slot. */
+    const dispatch = (chunk: LineChunk): void => {
+      const task = this.translateChunk(chunk)
+        .then((outcome) => { handleOutcome(chunk, outcome); })
+        .catch((err) => {
+          this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
+        });
+      inFlight.add(task);
+      const forget = (): void => { inFlight.delete(task); };
+      task.then(forget, forget);
+    };
+
+    // The dispatch cadence: two adjacent dispatches are at least intervalMs
+    // milliseconds apart. An interval of 0 does not wait at all.
+    let cadence: Promise<void> = Promise.resolve();
+
+    while (next < chunks.length) {
+      // Wait until a concurrency slot is free.
+      while (inFlight.size >= concurrency && !aborted) {
+        await Promise.race([...inFlight]);
+      }
       if (aborted) { break; }
+
+      // Wait until the interval since the last dispatch has passed.
+      await cadence;
+      if (aborted) { break; }
+
+      const chunk = chunks[next];
+      next += 1;
+      dispatch(chunk);
+
+      cadence = next < chunks.length && intervalMs > 0
+        ? this.wait(intervalMs)
+        : Promise.resolve();
     }
+
+    // Wait for the chunks that are still in flight.
+    while (inFlight.size > 0) {
+      await Promise.all([...inFlight]);
+    }
+  }
+
+  /** Waits for the given milliseconds through the timer port (tests inject a fake timer). */
+  private wait(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.ports.setTimeout(() => resolve(), ms);
+    });
   }
 
   /** Queues a translation behind the running one, so the order stays stable. */

@@ -248,6 +248,18 @@
           "default": false,
           "markdownDescription": "Automatically translate the comments of a file as soon as it becomes the active editor and show the translation as an inline overlay. Only applies to files on disk (not to `plaintext` files). The automatic translation never shows a progress notification — failures are written to the output channel (`VSTranslate: Show Logs`)."
         },
+        "vstranslate.autoTranslateConcurrency": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "markdownDescription": "How many comment-translation requests the automatic translation keeps in flight at the same time. The throughput gain depends on the parallel capability of the Ollama server: the server-side environment variable `OLLAMA_NUM_PARALLEL` has to be at least as large as this concurrency for a gain to appear. This extension cannot set the server-side environment variable — configure it on the Ollama server yourself."
+        },
+        "vstranslate.autoTranslateRequestInterval": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Milliseconds to wait between two adjacent dispatches of the automatic translation. `0` means no extra waiting."
+        },
         "vstranslate.ollamaTimeout": {
           "type": "number",
           "default": 30,

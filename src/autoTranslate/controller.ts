@@ -6,7 +6,9 @@
  * injected ports, so the whole flow is unit-testable with fakes.
  */
 
+import { OllamaConnectionError } from "../ollamaErrors";
 import type { LineTranslation } from "../translationParser";
+import { CHUNK_SIZE } from "./constants";
 import type {
   AutoTranslateDisposable,
   AutoTranslateEventSource,
@@ -17,6 +19,7 @@ import type {
   AutoTranslateDocument,
   AutoTranslateLine,
   AutoTranslateOverlay,
+  AutoTranslateSettings,
 } from "./types";
 
 /**
@@ -27,6 +30,34 @@ export function isEligibleDocument(doc: AutoTranslateDocument): boolean {
   return doc.scheme === "file" && doc.languageId !== "plaintext";
 }
 
+/** One chunk of lines — a single request of the queue. */
+export interface LineChunk {
+  /** Zero-based chunk number, used in log messages. */
+  index: number;
+  /** The lines of this chunk, ordered by line number. */
+  lines: AutoTranslateLine[];
+}
+
+/** Outcome of translating one chunk. */
+type ChunkOutcome =
+  | { status: "ok"; translations: LineTranslation[] }
+  /** A single chunk failed — the queue continues with the next chunk. */
+  | { status: "failed"; error: string }
+  /** Ollama is unreachable — the whole queue is aborted. */
+  | { status: "aborted"; error: string };
+
+/**
+ * Splits the lines into chunks of at most CHUNK_SIZE entries, keeping the
+ * order of the lines (top to bottom).
+ */
+export function chunkLines(lines: AutoTranslateLine[]): LineChunk[] {
+  const chunks: LineChunk[] = [];
+  for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+    chunks.push({ index: chunks.length, lines: lines.slice(i, i + CHUNK_SIZE) });
+  }
+  return chunks;
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -34,12 +65,22 @@ function errorMessage(err: unknown): string {
 /**
  * Translates a document automatically and shows the result as auto-channel
  * inline overlays.
+ *
+ * The lines are translated in chunks of CHUNK_SIZE entries, dispatched from
+ * top to bottom. Every line waiting for its translation shows a 翻译中占位
+ * right away; each chunk replaces its own placeholders when it comes back.
  */
 export class AutoTranslateController {
   /** The translation currently in flight (or the last one that ran). */
   private pending: Promise<void> = Promise.resolve();
   /** Subscriptions held on the event source. */
   private disposables: AutoTranslateDisposable[] = [];
+  /**
+   * The overlays currently shown per document. The render port replaces the
+   * whole set of a document, so the controller keeps the state and re-renders
+   * it after every change.
+   */
+  private readonly overlayStates = new Map<string, Map<number, AutoTranslateOverlay>>();
 
   constructor(
     private readonly ports: AutoTranslatePorts,
@@ -92,27 +133,55 @@ export class AutoTranslateController {
     }
     if (lines.length === 0) { return; }
 
-    let translations: LineTranslation[];
-    try {
-      translations = await this.ports.translate(lines);
-    } catch (err) {
-      // The automatic flow never shows a notification — failures only reach
-      // the output channel.
-      this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
-      return;
-    }
+    // The queue is dispatched from top to bottom.
+    const ordered = [...lines].sort((a, b) => a.line - b.line);
+    const chunks = chunkLines(ordered);
 
-    const originalByLine = new Map(lines.map((l) => [l.line, l.text]));
-    const overlays: AutoTranslateOverlay[] = [];
-    for (const translation of translations) {
-      const original = originalByLine.get(translation.line) ?? "";
-      // A translation identical to the source adds nothing to the line.
-      if (translation.text.toLowerCase() === original.toLowerCase()) { continue; }
-      overlays.push({ line: translation.line, text: translation.text, kind: "translation" });
+    // Every line waiting for its translation shows a 翻译中占位 right away.
+    const state = new Map<number, AutoTranslateOverlay>();
+    for (const line of ordered) {
+      state.set(line.line, {
+        line: line.line,
+        text: settings.translatingText,
+        kind: "translating",
+      });
     }
-    if (overlays.length === 0) { return; }
+    this.overlayStates.set(doc.uri, state);
+    this.render(doc);
 
-    this.ports.renderOverlays(doc, overlays);
+    for (const chunk of chunks) {
+      const outcome = await this.translateChunk(chunk);
+      let aborted = false;
+
+      if (outcome.status === "ok") {
+        this.applyTranslations(chunk, outcome.translations, state, settings);
+      } else {
+        this.markChunkFailed(chunk, state, settings, outcome.error);
+        this.ports.log(
+          `自动翻译失败（${doc.uri} 第 ${chunk.index + 1} 块，共 ${chunk.lines.length} 行）：${outcome.error}`
+        );
+
+        if (outcome.status === "aborted") {
+          // Ollama is unreachable: abort the whole queue, every line that is
+          // still untranslated becomes a failed placeholder.
+          const remaining = chunks.slice(chunk.index + 1);
+          for (const rest of remaining) {
+            this.markChunkFailed(rest, state, settings, outcome.error);
+          }
+          const pendingLines = remaining.reduce((sum, c) => sum + c.lines.length, 0);
+          this.ports.log(
+            `自动翻译中止（${doc.uri}）：Ollama 连接失败，剩余 ${pendingLines} 行未翻译`
+          );
+          aborted = true;
+        }
+      }
+
+      // The render port replaces the whole set of the document, so every change
+      // re-renders all overlays of the document.
+      this.render(doc);
+
+      if (aborted) { break; }
+    }
   }
 
   /** Queues a translation behind the running one, so the order stays stable. */
@@ -127,5 +196,95 @@ export class AutoTranslateController {
     } catch (err) {
       this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
     }
+  }
+
+  /**
+   * Translates one chunk. A connection failure aborts the queue, every other
+   * failure only skips the chunk.
+   */
+  private async translateChunk(chunk: LineChunk): Promise<ChunkOutcome> {
+    try {
+      const translations = await this.ports.translate(
+        chunk.lines.map((line) => ({ line: line.line, text: line.text }))
+      );
+      if (translations.length === 0) {
+        // The answer could not be parsed — the chunk failed, the queue goes on.
+        return { status: "failed", error: "响应中没有解析出任何译文" };
+      }
+      return { status: "ok", translations };
+    } catch (err) {
+      if (err instanceof OllamaConnectionError) {
+        return { status: "aborted", error: errorMessage(err) };
+      }
+      return { status: "failed", error: errorMessage(err) };
+    }
+  }
+
+  /** Replaces the placeholders of a chunk with the translations it returned. */
+  private applyTranslations(
+    chunk: LineChunk,
+    translations: LineTranslation[],
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings
+  ): void {
+    const originalByLine = new Map(chunk.lines.map((line) => [line.line, line.text]));
+    const translated = new Set<number>();
+
+    for (const translation of translations) {
+      const original = originalByLine.get(translation.line);
+      if (original === undefined) {
+        // The model answered with a line that does not belong to this chunk.
+        continue;
+      }
+      translated.add(translation.line);
+
+      // A translation identical to the source adds nothing to the line.
+      if (translation.text.toLowerCase() === original.toLowerCase()) {
+        state.delete(translation.line);
+        continue;
+      }
+      state.set(translation.line, {
+        line: translation.line,
+        text: translation.text,
+        kind: "translation",
+      });
+    }
+
+    // Lines of the chunk the model did not translate must not stay in the
+    // 翻译中占位 state forever — they become failed placeholders.
+    for (const line of chunk.lines) {
+      if (!translated.has(line.line)) {
+        state.set(line.line, {
+          line: line.line,
+          text: settings.failedText,
+          kind: "error",
+          error: "响应中没有该行的译文",
+        });
+      }
+    }
+  }
+
+  /** Turns every line of a chunk into a failed placeholder. */
+  private markChunkFailed(
+    chunk: LineChunk,
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings,
+    error: string
+  ): void {
+    for (const line of chunk.lines) {
+      state.set(line.line, {
+        line: line.line,
+        text: settings.failedText,
+        kind: "error",
+        error,
+      });
+    }
+  }
+
+  /** Renders the whole overlay set of a document (replace-all semantics). */
+  private render(doc: AutoTranslateDocument): void {
+    const state = this.overlayStates.get(doc.uri);
+    const overlays = [...(state?.values() ?? [])].sort((a, b) => a.line - b.line);
+    this.ports.renderOverlays(doc, overlays);
   }
 }

@@ -7,7 +7,7 @@ import {
   SETTING_OVERLAY_ANCHOR,
   SETTING_OVERLAY_COLOR,
 } from "./autoTranslate/constants";
-import { CONFIG_SECTION, settingName } from "./config";
+import { CONFIG_SECTION, relativeSettingName } from "./config";
 
 /** Inline overlay text longer than this is truncated with an ellipsis. */
 const MAX_INLINE_LENGTH = 120;
@@ -288,21 +288,21 @@ export class OverlayManager {
   private getOverlayColor(): string {
     return vscode.workspace
       .getConfiguration(CONFIG_SECTION)
-      .get<string>(settingName(SETTING_OVERLAY_COLOR), "#4EC9B0");
+      .get<string>(relativeSettingName(SETTING_OVERLAY_COLOR), "#4EC9B0");
   }
 
   /** Whether the automatic translation is switched on. */
   private isAutoTranslateEnabled(): boolean {
     return vscode.workspace
       .getConfiguration(CONFIG_SECTION)
-      .get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false);
+      .get<boolean>(relativeSettingName(SETTING_AUTO_TRANSLATE), false);
   }
 
   private isRenderAtLineStart(): boolean {
     return (
       vscode.workspace
         .getConfiguration(CONFIG_SECTION)
-        .get<string>(settingName(SETTING_OVERLAY_ANCHOR), "lineEnd") === "lineStart"
+        .get<string>(relativeSettingName(SETTING_OVERLAY_ANCHOR), "lineEnd") === "lineStart"
     );
   }
 

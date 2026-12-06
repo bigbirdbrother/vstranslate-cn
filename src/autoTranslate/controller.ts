@@ -11,6 +11,7 @@ import { isSameAsSource } from "../translationParser";
 import type { LineTranslation } from "../translationParser";
 import {
   CHUNK_SIZE,
+  CLOSED_DOCUMENT_MARKER_LIMIT,
   EDIT_DEBOUNCE_MS,
   SETTINGS_INVALIDATING_TRANSLATIONS,
   SETTINGS_TOGGLING_TRANSLATION,
@@ -43,6 +44,22 @@ export interface LineChunk {
   index: number;
   /** The lines of this chunk, ordered by line number. */
   lines: AutoTranslateLine[];
+}
+
+/**
+ * 一次运行（一个文档的一次自动翻译）需要的上下文。
+ *
+ * 这些值在整趟队列里一直有效，打包在一起免得队列方法带一长串参数。
+ */
+interface RunContext {
+  /** 运行代号：代号失效后不再派发新的块。 */
+  token: number;
+  /** 取消信号：resolve 之后队列立刻停止派发。 */
+  cancelled: Promise<void>;
+  /** 派发时的行内容快照 —— 在途结果回来时用它校验这一行是否还是派发时的内容。 */
+  contentSnapshot: Map<number, string>;
+  /** 本次运行还没派发出去的行 —— 派发一块就移走一块。 */
+  undispatched: Set<number>;
 }
 
 /** Outcome of translating one chunk. */
@@ -276,16 +293,12 @@ export class AutoTranslateController {
     this.undispatchedLines.set(doc.uri, undispatched);
     if (chunks.length === 0) { return; }
 
-    await this.runQueue(
-      doc,
-      chunks,
-      state,
-      settings,
+    await this.runQueue(doc, chunks, state, settings, {
       token,
       cancelled,
       contentSnapshot,
-      undispatched
-    );
+      undispatched,
+    });
   }
 
   /**
@@ -302,11 +315,7 @@ export class AutoTranslateController {
     chunks: LineChunk[],
     state: Map<number, AutoTranslateOverlay>,
     settings: AutoTranslateSettings,
-    token: number,
-    cancelled: Promise<void>,
-    contentSnapshot: Map<number, string>,
-    /** 本次运行还没派发出去的行 —— 派发一块就移走一块。 */
-    undispatched: Set<number>
+    run: RunContext
   ): Promise<void> {
     const concurrency = Math.max(1, Math.trunc(settings.concurrency) || 1);
     const intervalMs = Math.max(0, settings.requestIntervalMs);
@@ -321,7 +330,7 @@ export class AutoTranslateController {
     /** Applies the outcome of one chunk to the overlay state. */
     const handleOutcome = (chunk: LineChunk, outcome: ChunkOutcome): void => {
       if (outcome.status === "ok") {
-        this.applyTranslations(doc, chunk, outcome.translations, state, settings, contentSnapshot);
+        this.applyTranslations(doc, chunk, outcome.translations, state, settings, run.contentSnapshot);
       } else {
         this.markChunkFailed(chunk, state, settings, outcome.error);
         this.ports.log(
@@ -352,7 +361,7 @@ export class AutoTranslateController {
     const dispatch = (chunk: LineChunk): void => {
       // 这一块已经派发出去：它的行不再是「未派发行」。
       for (const line of chunk.lines) {
-        undispatched.delete(line.line);
+        run.undispatched.delete(line.line);
       }
       const task = this.translateChunk(chunk)
         .then((outcome) => { handleOutcome(chunk, outcome); })
@@ -374,20 +383,20 @@ export class AutoTranslateController {
 
     while (next < chunks.length) {
       // 取消：不再派发新的块（已在途的块不受影响）。
-      if (!this.isRunActive(doc.uri, token)) { break; }
+      if (!this.isRunActive(doc.uri, run.token)) { break; }
 
       // Wait until a concurrency slot is free.
       while (inFlight.size >= concurrency && !aborted) {
-        await Promise.race([...inFlight, cancelled]);
-        if (!this.isRunActive(doc.uri, token)) { break; }
+        await Promise.race([...inFlight, run.cancelled]);
+        if (!this.isRunActive(doc.uri, run.token)) { break; }
       }
       if (aborted) { break; }
-      if (!this.isRunActive(doc.uri, token)) { break; }
+      if (!this.isRunActive(doc.uri, run.token)) { break; }
 
       // Wait until the interval since the last dispatch has passed.
-      await Promise.race([cadence, cancelled]);
+      await Promise.race([cadence, run.cancelled]);
       if (aborted) { break; }
-      if (!this.isRunActive(doc.uri, token)) { break; }
+      if (!this.isRunActive(doc.uri, run.token)) { break; }
 
       const chunk = chunks[next];
       next += 1;
@@ -401,7 +410,7 @@ export class AutoTranslateController {
     // Wait for the chunks that are still in flight. A cancelled run does not
     // wait: its in-flight chunks run on their own and write their result into
     // the translation cache.
-    if (this.isRunActive(doc.uri, token)) {
+    if (this.isRunActive(doc.uri, run.token)) {
       while (inFlight.size > 0) {
         await Promise.all([...inFlight]);
       }
@@ -409,7 +418,7 @@ export class AutoTranslateController {
 
     // The cancel signal of this run is not needed anymore.
     const signal = this.cancelSignals.get(doc.uri);
-    if (signal && signal.token === token) {
+    if (signal && signal.token === run.token) {
       this.cancelSignals.delete(doc.uri);
     }
   }
@@ -431,6 +440,7 @@ export class AutoTranslateController {
    * dispatching new chunks immediately.
    */
   private beginRun(uri: string): number {
+    // 取消旧运行：新的运行会换掉整份浮层状态，旧占位不会悬着。
     this.cancelRun(uri);
     return this.runTokens.get(uri)!;
   }
@@ -681,6 +691,7 @@ export class AutoTranslateController {
     if (!isEligibleDocument(doc)) { return; }
 
     // 编辑：该文件未派发的块不再派发（已在途的块不打断，跑完仍写翻译缓存）。
+    // 占位先留着：防抖之后马上重译，新的运行会换掉它们。
     this.cancelRun(doc.uri);
 
     // 受影响的行立刻换成翻译中占位（不显示过时译文）。
@@ -737,6 +748,12 @@ export class AutoTranslateController {
   private handleDocumentClosed(uri: string): void {
     // 记住它：重新打开之前不再为它翻译。
     this.closedUris.add(uri);
+    // 标记只保留最近的若干个：长会话里不至于无界增长。
+    while (this.closedUris.size > CLOSED_DOCUMENT_MARKER_LIMIT) {
+      const oldest = this.closedUris.values().next().value;
+      if (oldest === undefined) { break; }
+      this.closedUris.delete(oldest);
+    }
 
     // 挂起的防抖重译作废。
     const timer = this.debounceTimers.get(uri);
@@ -745,13 +762,12 @@ export class AutoTranslateController {
       this.debounceTimers.delete(uri);
     }
 
-    // 取消该文件正在进行的运行。
+    // 取消该文件正在进行的运行（整个文档都被丢掉，不用单独撤占位）。
     this.cancelRun(uri);
 
     // 清掉控制器为它保留的一切。
     this.documents.delete(uri);
-    this.overlayStates.delete(uri);
-    this.undispatchedLines.delete(uri);
+    this.forgetDocument(uri);
   }
 
   /**
@@ -774,7 +790,8 @@ export class AutoTranslateController {
       SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) &&
       !settings.enabled
     ) {
-      // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列。
+      // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列
+      // （浮层整体清掉，占位不会悬着）。
       this.cancelAllRuns();
       this.clearOverlays({ forgetDocuments: true });
     }
@@ -797,6 +814,17 @@ export class AutoTranslateController {
   }
 
   /**
+   * 清掉某个文档的浮层状态与未派发行的记录。
+   *
+   * 文档视图本身要不要一起忘掉，由调用方决定（关闭自动翻译时忘掉，
+   * 翻译条件变了时留着）。
+   */
+  private forgetDocument(uri: string): void {
+    this.overlayStates.delete(uri);
+    this.undispatchedLines.delete(uri);
+  }
+
+  /**
    * 清掉已渲染的行内浮层。
    *
    * `forgetDocuments` 为真时连文档视图一起忘掉（关闭自动翻译时），
@@ -806,8 +834,7 @@ export class AutoTranslateController {
   private clearOverlays(options: { forgetDocuments: boolean }): void {
     for (const [uri, doc] of [...this.documents]) {
       this.ports.clearOverlays(doc);
-      this.overlayStates.delete(uri);
-      this.undispatchedLines.delete(uri);
+      this.forgetDocument(uri);
     }
     if (options.forgetDocuments) {
       this.documents.clear();

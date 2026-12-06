@@ -16,7 +16,7 @@ export const CONFIG_SECTION = "vstranslate";
  *
  * 用于 `affectsConfiguration` 与「配置键 → 响应方式」的映射表。
  */
-export function settingKey(relativeName: string): string {
+export function fullSettingKey(relativeName: string): string {
   return `${CONFIG_SECTION}.${relativeName}`;
 }
 
@@ -26,6 +26,6 @@ export function settingKey(relativeName: string): string {
  * 完整键（`vstranslate.xxx`）用于 `affectsConfiguration`，相对名（`xxx`）
  * 用于 `get` / `update`；两者由同一处推导，避免各写各的字面量。
  */
-export function settingName(fullKey: string): string {
+export function relativeSettingName(fullKey: string): string {
   return fullKey.slice(CONFIG_SECTION.length + 1);
 }

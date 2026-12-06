@@ -9,7 +9,7 @@ import {
   SETTING_OVERLAY_COLOR,
   SETTING_TRANSLATION_PROMPT,
 } from "../autoTranslate/constants";
-import { CONFIG_SECTION, settingKey, settingName } from "../config";
+import { CONFIG_SECTION, fullSettingKey, relativeSettingName } from "../config";
 
 /** 自动翻译用到的全部配置键。 */
 const ALL_SETTING_KEYS = [
@@ -30,15 +30,15 @@ describe("自动翻译的配置键常量", () => {
     }
   });
 
-  it("settingName 去掉配置节前缀，得到相对名", () => {
-    expect(settingName(SETTING_OVERLAY_COLOR)).toBe("overlayColor");
-    expect(settingName(SETTING_AUTO_TRANSLATE)).toBe("autoTranslate");
-    expect(settingName(SETTING_AUTO_TRANSLATE_CONCURRENCY)).toBe("autoTranslateConcurrency");
+  it("relativeSettingName 去掉配置节前缀，得到相对名", () => {
+    expect(relativeSettingName(SETTING_OVERLAY_COLOR)).toBe("overlayColor");
+    expect(relativeSettingName(SETTING_AUTO_TRANSLATE)).toBe("autoTranslate");
+    expect(relativeSettingName(SETTING_AUTO_TRANSLATE_CONCURRENCY)).toBe("autoTranslateConcurrency");
   });
 
-  it("settingKey 用配置节名拼出完整键", () => {
-    expect(settingKey("overlayColor")).toBe(`${CONFIG_SECTION}.overlayColor`);
-    expect(settingKey("overlayColor")).toBe(SETTING_OVERLAY_COLOR);
+  it("fullSettingKey 用配置节名拼出完整键", () => {
+    expect(fullSettingKey("overlayColor")).toBe(`${CONFIG_SECTION}.overlayColor`);
+    expect(fullSettingKey("overlayColor")).toBe(SETTING_OVERLAY_COLOR);
   });
 
   it("配置键互不重复", () => {

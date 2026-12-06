@@ -11,7 +11,7 @@
 import * as vscode from "vscode";
 import { getOllamaConfig, getOutputChannel, requestUiLabels, translateWithOllama } from "../ollamaClient";
 import { OverlayManager } from "../overlayManager";
-import { CONFIG_SECTION, settingName } from "../config";
+import { CONFIG_SECTION, relativeSettingName } from "../config";
 import { AutoTranslateController } from "./controller";
 import { InMemoryTranslationCache } from "./cache";
 import { createAutoExtractor } from "./autoExtractor";
@@ -72,15 +72,15 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
   // 占位文案来自本地化缓存；本地化还没回来时是写死的中文。
   const texts = placeholderTexts.texts(ollama.endpoint, ollama.model);
   return {
-    enabled: config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false),
+    enabled: config.get<boolean>(relativeSettingName(SETTING_AUTO_TRANSLATE), false),
     // 并发数至少为 1，请求间隔不小于 0。
     concurrency: Math.max(
       1,
-      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_CONCURRENCY), 1)) || 1
+      Math.trunc(config.get<number>(relativeSettingName(SETTING_AUTO_TRANSLATE_CONCURRENCY), 1)) || 1
     ),
     requestIntervalMs: Math.max(
       0,
-      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL), 0)) || 0
+      Math.trunc(config.get<number>(relativeSettingName(SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL), 0)) || 0
     ),
     translatingText: texts.translatingText,
     failedText: texts.failedText,
@@ -94,7 +94,7 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
 // already on screen switch to the target language.
 function prefetchPlaceholderTexts(onReady?: () => void): void {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  if (!config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false)) { return; }
+  if (!config.get<boolean>(relativeSettingName(SETTING_AUTO_TRANSLATE), false)) { return; }
 
   const ollama = getOllamaConfig();
   void placeholderTexts.prefetch(ollama.endpoint, ollama.model).then(() => {
@@ -173,17 +173,14 @@ function createEvents(): AutoTranslateEventSource {
   };
 }
 
-/** The running automatic translation — disposed with the extension. */
-export interface AutoTranslateWiring extends vscode.Disposable {
-  /** The controller that drives the automatic translation. */
-  readonly controller: AutoTranslateController;
-}
-
 /**
  * Starts the automatic translation: the controller, its ports and the
  * placeholder texts (ADR 0001).
+ *
+ * The returned disposable stops the controller and the configuration
+ * listener — the extension pushes it into its subscriptions.
  */
-export function startAutoTranslate(overlayManager: OverlayManager): AutoTranslateWiring {
+export function startAutoTranslate(overlayManager: OverlayManager): vscode.Disposable {
   const controller = new AutoTranslateController(
     createPorts(overlayManager),
     createEvents(),
@@ -211,7 +208,6 @@ export function startAutoTranslate(overlayManager: OverlayManager): AutoTranslat
   });
 
   return {
-    controller,
     dispose: () => {
       placeholderConfigListener.dispose();
       controller.dispose();

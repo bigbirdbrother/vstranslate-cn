@@ -8,7 +8,7 @@
  * are derived from it.
  */
 
-import { settingKey } from "../config";
+import { fullSettingKey } from "../config";
 
 /** Number of line entries translated in one request (one chunk). */
 export const CHUNK_SIZE = 30;
@@ -16,22 +16,30 @@ export const CHUNK_SIZE = 30;
 /** Delay after the last edit before the document is translated again. */
 export const EDIT_DEBOUNCE_MS = 1500;
 
+/**
+ * 已关闭文档的标记上限 —— 超过后丢掉最旧的标记。
+ *
+ * 标记用来挡住「文档关了之后又被排进队列」的重译；长会话里打开的文件很多，
+ * 标记不能无界增长。
+ */
+export const CLOSED_DOCUMENT_MARKER_LIMIT = 50;
+
 /** 配置键：自动翻译开关。 */
-export const SETTING_AUTO_TRANSLATE = settingKey("autoTranslate");
+export const SETTING_AUTO_TRANSLATE = fullSettingKey("autoTranslate");
 /** 配置键：行内浮层的锚点。 */
-export const SETTING_OVERLAY_ANCHOR = settingKey("overlayAnchor");
+export const SETTING_OVERLAY_ANCHOR = fullSettingKey("overlayAnchor");
 /** 配置键：行内浮层的颜色。 */
-export const SETTING_OVERLAY_COLOR = settingKey("overlayColor");
+export const SETTING_OVERLAY_COLOR = fullSettingKey("overlayColor");
 /** 配置键：Ollama 模型。 */
-export const SETTING_OLLAMA_MODEL = settingKey("ollamaModel");
+export const SETTING_OLLAMA_MODEL = fullSettingKey("ollamaModel");
 /** 配置键：Ollama endpoint。 */
-export const SETTING_OLLAMA_ENDPOINT = settingKey("ollamaEndpoint");
+export const SETTING_OLLAMA_ENDPOINT = fullSettingKey("ollamaEndpoint");
 /** 配置键：翻译提示词。 */
-export const SETTING_TRANSLATION_PROMPT = settingKey("translationPrompt");
+export const SETTING_TRANSLATION_PROMPT = fullSettingKey("translationPrompt");
 /** 配置键：自动翻译的并发数。 */
-export const SETTING_AUTO_TRANSLATE_CONCURRENCY = settingKey("autoTranslateConcurrency");
+export const SETTING_AUTO_TRANSLATE_CONCURRENCY = fullSettingKey("autoTranslateConcurrency");
 /** 配置键：自动翻译的请求间隔。 */
-export const SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL = settingKey("autoTranslateRequestInterval");
+export const SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL = fullSettingKey("autoTranslateRequestInterval");
 
 /**
  * 自动翻译关心的配置键 —— 接线层用它逐项判断哪些配置变了，

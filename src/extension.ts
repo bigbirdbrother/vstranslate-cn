@@ -14,7 +14,7 @@ import {
 import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
 import { startAutoTranslate } from "./autoTranslate/wiring";
-import { CONFIG_SECTION, settingName } from "./config";
+import { CONFIG_SECTION, relativeSettingName } from "./config";
 import { SETTING_OLLAMA_MODEL } from "./autoTranslate/constants";
 
 // Binary file extensions to skip — everything else is fair game.
@@ -721,7 +721,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       const currentModel = vscode.workspace
         .getConfiguration(CONFIG_SECTION)
-        .get<string>(settingName(SETTING_OLLAMA_MODEL), "");
+        .get<string>(relativeSettingName(SETTING_OLLAMA_MODEL), "");
       const items = models!.map((name) => ({
         label: name,
         description: name === currentModel ? "current" : undefined,
@@ -732,7 +732,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       await vscode.workspace
         .getConfiguration(CONFIG_SECTION)
-        .update(settingName(SETTING_OLLAMA_MODEL), pick.label, vscode.ConfigurationTarget.Global);
+        .update(relativeSettingName(SETTING_OLLAMA_MODEL), pick.label, vscode.ConfigurationTarget.Global);
       vscode.window.showInformationMessage(`VSTranslate: Model set to "${pick.label}".`);
     }
   );

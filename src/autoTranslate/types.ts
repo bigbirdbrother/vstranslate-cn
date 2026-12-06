@@ -13,10 +13,10 @@ export interface AutoTranslateLine {
   text: string;
 }
 
-/** What an auto-channel overlay represents. */
+/** What an inline overlay of the automatic translation represents. */
 export type OverlayKind = "translation" | "translating" | "error";
 
-/** One inline overlay rendered by the auto channel. */
+/** One inline overlay rendered by the automatic translation. */
 export interface AutoTranslateOverlay {
   /** 0-based line number inside the document. */
   line: number;

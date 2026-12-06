@@ -64,7 +64,7 @@ function liveDecorations(fake: FakeEditor): vscode.DecorationOptions[] {
   return [...fake.decorations.values()].flat();
 }
 
-/** All overlay texts currently rendered in the editor, across both channels. */
+/** All overlay texts currently rendered in the editor, for both manual and automatic translation. */
 function renderedTexts(fake: FakeEditor): string[] {
   const texts: string[] = [];
   for (const option of liveDecorations(fake)) {
@@ -99,10 +99,10 @@ beforeEach(() => {
 });
 
 // ---------------------------------------------------------------------------
-// 手动翻译通道
+// 手动翻译的行内浮层
 // ---------------------------------------------------------------------------
 
-describe("OverlayManager — 手动翻译通道", () => {
+describe("OverlayManager — 手动翻译的行内浮层", () => {
   test("手动翻译的行内浮层渲染在对应源码行", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["const a = 1;", "// hello"]);
@@ -124,10 +124,10 @@ describe("OverlayManager — 手动翻译通道", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 自动翻译通道
+// 自动翻译的行内浮层
 // ---------------------------------------------------------------------------
 
-describe("OverlayManager — 自动翻译通道", () => {
+describe("OverlayManager — 自动翻译的行内浮层", () => {
   test("自动翻译的行内浮层独立渲染", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["const a = 1;", "// hello"]);
@@ -137,7 +137,7 @@ describe("OverlayManager — 自动翻译通道", () => {
     expect(renderedTexts(editor)).toEqual(["  [自动译文]"]);
   });
 
-  test("光标移动清除手动通道时自动通道的行内浮层保留", () => {
+  test("光标移动清除手动翻译的行内浮层时，自动翻译的行内浮层保留", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["// a", "// b"]);
 
@@ -149,7 +149,7 @@ describe("OverlayManager — 自动翻译通道", () => {
     expect(renderedTexts(editor)).toEqual(["  [自动译文]"]);
   });
 
-  test("同一行的手动结果覆盖自动浮层", () => {
+  test("同一行的手动翻译结果覆盖自动翻译的行内浮层", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["// a"]);
 
@@ -159,7 +159,7 @@ describe("OverlayManager — 自动翻译通道", () => {
     expect(renderedTexts(editor)).toEqual(["  [手动译文]"]);
   });
 
-  test("手动浮层清除后自动浮层在同一行恢复", () => {
+  test("手动翻译的行内浮层清除后，自动翻译的行内浮层在同一行恢复", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["// a"]);
 
@@ -170,7 +170,7 @@ describe("OverlayManager — 自动翻译通道", () => {
     expect(renderedTexts(editor)).toEqual(["  [自动译文]"]);
   });
 
-  test("自动通道同时支持多个编辑器", () => {
+  test("自动翻译的行内浮层同时支持多个编辑器", () => {
     const manager = new OverlayManager();
     const first = fakeEditor("file:///a.ts", ["// a"]);
     const second = fakeEditor("file:///b.ts", ["// b"]);
@@ -182,7 +182,7 @@ describe("OverlayManager — 自动翻译通道", () => {
     expect(renderedTexts(second)).toEqual(["  [乙译文]"]);
   });
 
-  test("clearAutoOverlays 只清除指定编辑器的自动浮层", () => {
+  test("clearAutoOverlays 只清除指定编辑器的自动翻译行内浮层", () => {
     const manager = new OverlayManager();
     const first = fakeEditor("file:///a.ts", ["// a"]);
     const second = fakeEditor("file:///b.ts", ["// b"]);
@@ -196,7 +196,7 @@ describe("OverlayManager — 自动翻译通道", () => {
     expect(renderedTexts(second)).toEqual(["  [乙译文]"]);
   });
 
-  test("clearAllAutoOverlays 清除所有编辑器的自动浮层", () => {
+  test("clearAllAutoOverlays 清除所有编辑器的自动翻译行内浮层", () => {
     const manager = new OverlayManager();
     const first = fakeEditor("file:///a.ts", ["// a"]);
     const second = fakeEditor("file:///b.ts", ["// b"]);
@@ -212,11 +212,11 @@ describe("OverlayManager — 自动翻译通道", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 自动通道的渲染细节
+// 自动翻译行内浮层的渲染细节
 // ---------------------------------------------------------------------------
 
-describe("OverlayManager — 自动通道的渲染细节", () => {
-  test("自动浮层遵循锚点设置渲染在行首", () => {
+describe("OverlayManager — 自动翻译行内浮层的渲染细节", () => {
+  test("自动翻译的行内浮层遵循锚点设置渲染在行首", () => {
     __setConfigValue("vstranslate.overlayAnchor", "lineStart");
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["const a = 1;"]);
@@ -230,7 +230,7 @@ describe("OverlayManager — 自动通道的渲染细节", () => {
     expect(decoration.range.start.character).toBe(0);
   });
 
-  test("自动浮层超过 120 字符截断并加省略号，悬停显示全文", () => {
+  test("自动翻译的行内浮层超过 120 字符截断并加省略号，悬停显示全文", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["const a = 1;"]);
     const longText = "译".repeat(130);
@@ -272,7 +272,7 @@ describe("OverlayManager — 自动通道的渲染细节", () => {
     expect(hoverText(decoration)).toContain("command:vstranslate.showLogs");
   });
 
-  test("颜色配置变化后自动通道按新颜色重绘", () => {
+  test("颜色配置变化后自动翻译的行内浮层按新颜色重绘", () => {
     const manager = new OverlayManager();
     const editor = fakeEditor("file:///a.ts", ["const a = 1;"]);
 

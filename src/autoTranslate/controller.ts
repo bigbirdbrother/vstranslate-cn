@@ -73,8 +73,8 @@ function errorMessage(err: unknown): string {
 }
 
 /**
- * Translates a document automatically and shows the result as auto-channel
- * inline overlays.
+ * Translates a document automatically and shows the result as the inline
+ * overlays of the automatic translation.
  *
  * The lines are translated in chunks of CHUNK_SIZE entries, dispatched from
  * top to bottom. Every line waiting for its translation shows a 翻译中占位
@@ -642,7 +642,7 @@ export class AutoTranslateController {
     const settings = this.ports.getSettings();
 
     if (keys.has(SETTING_AUTO_TRANSLATE) && !settings.enabled) {
-      // 关闭自动翻译：立即清除自动浮层并取消队列。
+      // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列。
       this.cancelAllRuns();
       this.clearAllOverlays();
     }

@@ -25,9 +25,9 @@ export interface AutoTranslateDisposable {
 export interface AutoTranslatePorts {
   /** Translates a batch of numbered lines; the result matches translateWithOllama. */
   translate(lines: { line: number; text: string }[]): Promise<LineTranslation[]>;
-  /** Renders the auto channel overlays of a document (replace-all semantics). */
+  /** Renders the automatic translation's inline overlays of a document (replace-all semantics). */
   renderOverlays(doc: AutoTranslateDocument, overlays: AutoTranslateOverlay[]): void;
-  /** Clears the auto channel overlays of a document. */
+  /** Clears the automatic translation's inline overlays of a document. */
   clearOverlays(doc: AutoTranslateDocument): void;
   /** Reads the current settings snapshot. */
   getSettings(): AutoTranslateSettings;

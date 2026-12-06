@@ -271,7 +271,7 @@ function warnIfUnrecognized(doc: vscode.TextDocument): void {
 }
 
 // ---------------------------------------------------------------------------
-// 自动翻译的接线（自动通道行内浮层）
+// 自动翻译的接线（自动翻译的行内浮层）
 // ---------------------------------------------------------------------------
 
 // Builds the live view of a document the auto-translation controller works on:
@@ -903,7 +903,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   // -------------------------------------------------------------------------
-  // 自动翻译：文件成为活动编辑器时自动翻译整文件注释，以行内浮层显示
+  // 自动翻译的接线（自动翻译的行内浮层）
   // -------------------------------------------------------------------------
 
   const autoPorts: AutoTranslatePorts = {

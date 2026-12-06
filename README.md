@@ -69,7 +69,7 @@ npx @vscode/vsce package
 | `vstranslate.ollamaTimeout` | `30` | 请求超时（秒），`-1` 表示不超时 |
 | `vstranslate.overlayColor` | `#4EC9B0` | 内联译文的颜色（十六进制） |
 | `vstranslate.overlayAnchor` | `lineEnd` | 译文显示位置：`lineEnd` 行尾；`lineStart` 行首（不会被 Git blame 等行尾装饰挤到右侧） |
-| `vstranslate.autoTranslate` | `false` | 自动翻译：文件成为活动编辑器时自动翻译整文件注释，并以行内浮层显示（仅 `file` scheme，跳过 `plaintext`；失败只写输出通道，不弹窗） |
+| `vstranslate.autoTranslate` | `false` | 自动翻译：文件成为活动编辑器时自动翻译注释（Markdown 走全文翻译），并以行内浮层显示（仅 `file` scheme，跳过 `plaintext`；失败只写输出通道，不弹窗） |
 | `vstranslate.translationPrompt` | 空（使用内置中文提示词） | 自定义提示词，留空则使用内置的“译为简体中文”提示词 |
 
 想快速切换模型：`Cmd/Ctrl+Shift+P` → **VSTranslate: Select Ollama Model**，会从本地 Ollama 读取已安装模型列表。
@@ -122,7 +122,7 @@ npx @vscode/vsce package
 
 4. 移动光标或改变选区会自动清除浮层；手动清除：`Cmd/Ctrl+Shift+P` → **VSTranslate: Clear Translation Overlay**
 
-**整文件 / 整工作区翻译**：`Cmd/Ctrl+Shift+P` → **VSTranslate: Translate File** / **VSTranslate: Translate Workspace**，完成后会提供撤销入口。
+**整个文件 / 整个工作区翻译**：`Cmd/Ctrl+Shift+P` → **VSTranslate: Translate File** / **VSTranslate: Translate Workspace**，完成后会提供撤销入口。
 
 ---
 
@@ -155,7 +155,7 @@ npx @vscode/vsce package
 跨行句子（比如 JSDoc 多行注释）有时会被模型合并成一行输出。0.5.4 起会自动对缺失的行逐行补译，日志里会记录 `Missing translations ... retrying individually`。
 
 **请求超时？**
-调大 `vstranslate.ollamaTimeout`，首次加载模型或整文件翻译时尤其需要。也可以在 Ollama 侧设置 `OLLAMA_KEEP_ALIVE` 让模型常驻内存。
+调大 `vstranslate.ollamaTimeout`，首次加载模型或翻译整个文件时尤其需要。也可以在 Ollama 侧设置 `OLLAMA_KEEP_ALIVE` 让模型常驻内存。
 
 ---
 

@@ -177,7 +177,7 @@ function overlayAt(
 // ---------------------------------------------------------------------------
 
 describe("自动翻译 — 配置变更响应", () => {
-  test("关闭自动翻译时立即清除自动浮层", async () => {
+  test("关闭自动翻译时立即清除自动翻译的行内浮层", async () => {
     const world = new FakeWorld();
     const cache = new FakeCache();
     const events = new FakeEvents();

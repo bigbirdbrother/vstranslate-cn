@@ -124,6 +124,21 @@ export interface DocLike {
   lineCount: number;
 }
 
+/**
+ * Whether a line opens a block comment that is not closed on the same line.
+ *
+ * The shared block-comment scan: the comment extraction and the range
+ * expansion both need to know where a block starts.
+ */
+export function opensUnclosedBlock(
+  line: string,
+  blockSyntax: { open: string; close: string }
+): boolean {
+  const openIdx = line.indexOf(blockSyntax.open);
+  if (openIdx === -1) { return false; }
+  return line.indexOf(blockSyntax.close, openIdx + blockSyntax.open.length) === -1;
+}
+
 export interface SimpleRange {
   startLine: number;
   endLine: number;
@@ -180,17 +195,15 @@ export function extractCommentLines(
     }
 
     // Check for the start of a multi-line block comment (no close on the same line)
-    if (blockSyntax) {
+    if (blockSyntax && opensUnclosedBlock(rawLine, blockSyntax)) {
       const openIdx = rawLine.indexOf(blockSyntax.open);
-      if (openIdx !== -1 && rawLine.indexOf(blockSyntax.close, openIdx + blockSyntax.open.length) === -1) {
-        inBlock = true;
-        blockClose = blockSyntax.close;
-        const text = rawLine.slice(openIdx + blockSyntax.open.length).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: blockSyntax.open, prefixStart: openIdx, suffix: "", suffixStart: rawLine.length });
-        }
-        continue;
+      inBlock = true;
+      blockClose = blockSyntax.close;
+      const text = rawLine.slice(openIdx + blockSyntax.open.length).trim();
+      if (text.length > 0) {
+        lines.push({ line: i, text, prefix: blockSyntax.open, prefixStart: openIdx, suffix: "", suffixStart: rawLine.length });
       }
+      continue;
     }
 
     // Single-line block comment or line comment
@@ -233,10 +246,7 @@ export function expandRangeForBlocks(
     if (inBlock) {
       if (line.indexOf(blockSyntax.close) !== -1) { inBlock = false; }
     } else {
-      const openIdx = line.indexOf(blockSyntax.open);
-      if (openIdx !== -1 && line.indexOf(blockSyntax.close, openIdx + blockSyntax.open.length) === -1) {
-        inBlock = true;
-      }
+      if (opensUnclosedBlock(line, blockSyntax)) { inBlock = true; }
     }
   }
 

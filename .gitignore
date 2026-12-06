@@ -1,6 +1,6 @@
 out/
-node_modules/
+node_modules
 *.vsix
 .vscode/
 CLAUDE.md
-test.txtnode_modules
+test.txt

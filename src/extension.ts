@@ -2,12 +2,22 @@ import * as vscode from "vscode";
 import { translateWithOllama, getOllamaModels, getOutputChannel } from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
 import {
-  CommentInfo,
-  extractComment,
+  CommentLine,
+  extractCommentLines,
   expandRangeForBlocks,
 } from "./commentParser";
 import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
+import { AutoTranslateController } from "./autoTranslate/controller";
+import { createCommentExtractor } from "./autoTranslate/commentExtractor";
+import type {
+  AutoTranslateEventSource,
+  AutoTranslatePorts,
+} from "./autoTranslate/ports";
+import type {
+  AutoTranslateDocument,
+  AutoTranslateSettings,
+} from "./autoTranslate/types";
 
 // Binary file extensions to skip — everything else is fair game.
 const BINARY_EXTENSIONS = new Set([
@@ -20,13 +30,9 @@ const BINARY_EXTENSIONS = new Set([
   "vsix", "wasm", "pyc", "class", "jar",
 ]);
 
-interface LineInfo extends CommentInfo {
-  line: number;
-}
-
 type TranslationResult = {
   translations: { line: number; text: string }[];
-  infoByLine: Map<number, LineInfo>;
+  infoByLine: Map<number, CommentLine>;
 };
 
 // Extracts comments from the given range of a document and sends them to Ollama.
@@ -38,64 +44,17 @@ async function getTranslations(
 ): Promise<TranslationResult | null> {
   const syntax = await getCommentSyntax(doc.languageId);
   const blockSyntax = syntax.block;
-  const lines: LineInfo[] = [];
-  let inBlock = false;
-  let blockClose = "";
+  let startLine = range.start.line;
+  let endLine = range.end.line;
 
   // Expand the range to fully cover any block comments it partially touches
   if (blockSyntax) {
-    const { startLine, endLine } = expandRangeForBlocks(doc, range.start.line, range.end.line, blockSyntax);
-    if (startLine !== range.start.line || endLine !== range.end.line) {
-      range = new vscode.Range(startLine, 0, endLine, doc.lineAt(endLine).text.length);
-    }
+    const expanded = expandRangeForBlocks(doc, startLine, endLine, blockSyntax);
+    startLine = expanded.startLine;
+    endLine = expanded.endLine;
   }
 
-  for (let i = range.start.line; i <= range.end.line; i++) {
-    const rawLine = doc.lineAt(i).text;
-
-    if (inBlock) {
-      const closeIdx = rawLine.indexOf(blockClose);
-      if (closeIdx !== -1) {
-        inBlock = false;
-        // Content on the closing line, before the closing delimiter
-        const prefixMatch = rawLine.match(/^(\s*\*?)/);
-        const prefixStr = prefixMatch?.[1] ?? "";
-        const text = rawLine.slice(prefixStr.length, closeIdx).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: prefixStr, prefixStart: 0, suffix: blockClose, suffixStart: closeIdx });
-        }
-      } else {
-        // Interior line: strip leading whitespace + optional * marker
-        const prefixMatch = rawLine.match(/^(\s*\*?)/);
-        const prefixStr = prefixMatch?.[1] ?? "";
-        const text = rawLine.slice(prefixStr.length).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: prefixStr, prefixStart: 0, suffix: "", suffixStart: rawLine.length });
-        }
-      }
-      continue;
-    }
-
-    // Check for the start of a multi-line block comment (no close on the same line)
-    if (blockSyntax) {
-      const openIdx = rawLine.indexOf(blockSyntax.open);
-      if (openIdx !== -1 && rawLine.indexOf(blockSyntax.close, openIdx + blockSyntax.open.length) === -1) {
-        inBlock = true;
-        blockClose = blockSyntax.close;
-        const text = rawLine.slice(openIdx + blockSyntax.open.length).trim();
-        if (text.length > 0) {
-          lines.push({ line: i, text, prefix: blockSyntax.open, prefixStart: openIdx, suffix: "", suffixStart: rawLine.length });
-        }
-        continue;
-      }
-    }
-
-    // Single-line block comment or line comment
-    const info = extractComment(rawLine, syntax);
-    if (info && info.text.length > 0) {
-      lines.push({ line: i, ...info });
-    }
-  }
+  const lines: CommentLine[] = extractCommentLines(doc, syntax, { startLine, endLine });
 
   if (lines.length === 0) { return null; }
 
@@ -299,6 +258,49 @@ function warnIfUnrecognized(doc: vscode.TextDocument): void {
       "VSTranslate: No comments found. VS Code didn't recognize this file type — installing a language extension for it may help."
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// 自动翻译的接线（自动通道行内浮层）
+// ---------------------------------------------------------------------------
+
+// Builds the live view of a document the auto-translation controller works on:
+// lineAt delegates to the VS Code document, so the controller always reads the
+// current content.
+function toAutoDocument(doc: vscode.TextDocument): AutoTranslateDocument {
+  return {
+    uri: doc.uri.toString(),
+    scheme: doc.uri.scheme,
+    languageId: doc.languageId,
+    get lineCount() { return doc.lineCount; },
+    lineAt: (line: number) => ({ text: doc.lineAt(line).text }),
+  };
+}
+
+// Finds the editor showing a document (by its URI string).
+function findEditorByUri(uri: string): vscode.TextEditor | undefined {
+  return vscode.window.visibleTextEditors.find(
+    (editor) => editor.document.uri.toString() === uri
+  );
+}
+
+// Reads the settings snapshot the auto-translation controller needs.
+function readAutoTranslateSettings(): AutoTranslateSettings {
+  const config = vscode.workspace.getConfiguration("vstranslate");
+  return {
+    enabled: config.get<boolean>("autoTranslate", false),
+    // 并发数与请求间隔由后续票实现（#5），这里先给默认值。
+    concurrency: 1,
+    requestIntervalMs: 0,
+    anchor: config.get<string>("overlayAnchor", "lineEnd") === "lineStart"
+      ? "lineStart"
+      : "lineEnd",
+    color: config.get<string>("overlayColor", "#4EC9B0"),
+    errorColor: "#F14C4C",
+    // 占位文案在 #9 本地化，这里先用写死的中文。
+    translatingText: "翻译中",
+    failedText: "翻译失败",
+  };
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -864,6 +866,63 @@ export function activate(context: vscode.ExtensionContext): void {
     () => getOutputChannel().show(true)
   );
 
+  // -------------------------------------------------------------------------
+  // 自动翻译：文件成为活动编辑器时自动翻译整文件注释，以行内浮层显示
+  // -------------------------------------------------------------------------
+
+  const autoPorts: AutoTranslatePorts = {
+    translate: (lines) => translateWithOllama(lines),
+    renderOverlays: (doc, overlays) => {
+      const editor = findEditorByUri(doc.uri);
+      if (!editor) { return; }
+      overlayManager.showAutoOverlays(editor, overlays);
+    },
+    clearOverlays: (doc) => {
+      const editor = findEditorByUri(doc.uri);
+      if (!editor) { return; }
+      overlayManager.clearAutoOverlays(editor);
+    },
+    getSettings: readAutoTranslateSettings,
+    // 自动流程不弹进度通知、不弹错误弹窗，失败只写输出通道。
+    log: (message) => {
+      getOutputChannel().appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
+    },
+    setTimeout: (callback, ms) => setTimeout(callback, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+
+  const autoEvents: AutoTranslateEventSource = {
+    getActiveDocument: () => {
+      const editor = vscode.window.activeTextEditor;
+      return editor ? toAutoDocument(editor.document) : undefined;
+    },
+    onDidChangeActiveDocument: (callback) => {
+      const subscription = vscode.window.onDidChangeActiveTextEditor((editor) => {
+        callback(editor ? toAutoDocument(editor.document) : undefined);
+      });
+      return { dispose: () => subscription.dispose() };
+    },
+    onDidChangeDocument: (callback) => {
+      const subscription = vscode.workspace.onDidChangeTextDocument((event) => {
+        callback(toAutoDocument(event.document));
+      });
+      return { dispose: () => subscription.dispose() };
+    },
+    onDidChangeSettings: (callback) => {
+      const subscription = vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration("vstranslate")) { callback(); }
+      });
+      return { dispose: () => subscription.dispose() };
+    },
+  };
+
+  const autoTranslateController = new AutoTranslateController(
+    autoPorts,
+    autoEvents,
+    createCommentExtractor()
+  );
+  autoTranslateController.start();
+
   context.subscriptions.push(
     translateCommand,
     replaceCommand,
@@ -883,7 +942,8 @@ export function activate(context: vscode.ExtensionContext): void {
     translateRawCommand,
     showLogsCommand,
     selectionChangeListener,
-    overlayManager
+    overlayManager,
+    autoTranslateController
   );
 }
 

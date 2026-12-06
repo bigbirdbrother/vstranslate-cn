@@ -207,7 +207,14 @@ export class AutoTranslateController {
       this.ports.log(`自动翻译失败（提取待翻译行 ${doc.uri}）：${errorMessage(err)}`);
       return;
     }
-    if (lines.length === 0) { return; }
+    if (lines.length === 0) {
+      // 没有待译行：仍然重建该文档的浮层状态并重渲染，把上一次的浮层与
+      // 「翻译中占位」清掉 —— 否则注释被删光后旧译文会一直挂在编辑器上。
+      this.overlayStates.set(doc.uri, new Map());
+      this.documents.set(doc.uri, doc);
+      this.render(doc);
+      return;
+    }
 
     // The queue is dispatched from top to bottom.
     const ordered = [...lines].sort((a, b) => a.line - b.line);

@@ -239,6 +239,70 @@ describe("AutoTranslateController — 译文渲染", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 浮层状态重建
+// ---------------------------------------------------------------------------
+
+describe("AutoTranslateController — 没有待译行时重建浮层状态", () => {
+  test("待译行被删光后旧浮层被清空，不再显示旧译文", async () => {
+    const world = new FakeWorld();
+    const events = new FakeEvents();
+    const doc = fakeDocument();
+    events.activeDocument = doc;
+
+    // 第一次提取有两行注释，第二次（注释被删光后）没有待译行。
+    let extraction = [{ line: 0, text: "hello" }, { line: 2, text: "bye" }];
+    const mutableExtractor: LineExtractor = {
+      extract: () => extraction,
+    };
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      mutableExtractor,
+      emptyCache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    // 旧译文已经渲染出来。
+    expect(world.rendered[world.rendered.length - 1].overlays).toEqual([
+      { line: 0, text: "译文0", kind: "translation" },
+      { line: 2, text: "译文2", kind: "translation" },
+    ]);
+
+    // 注释被删光：再次翻译这个文档。
+    extraction = [];
+    events.handler!(doc);
+    await controller.whenIdle();
+
+    // 渲染端口收到了空集合：旧译文不再显示。
+    const last = world.rendered[world.rendered.length - 1];
+    expect(last.uri).toBe(doc.uri);
+    expect(last.overlays).toEqual([]);
+  });
+
+  test("没有待译行时不发起任何请求", async () => {
+    const world = new FakeWorld();
+    const events = new FakeEvents();
+    const doc = fakeDocument();
+    events.activeDocument = doc;
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      { extract: () => [] },
+      emptyCache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    expect(world.translateCalls).toHaveLength(0);
+    expect(world.rendered).toHaveLength(1);
+    expect(world.rendered[0].overlays).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 关闭与失败
 // ---------------------------------------------------------------------------
 

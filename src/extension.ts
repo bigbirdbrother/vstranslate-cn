@@ -7,6 +7,7 @@ import {
   requestUiLabels,
 } from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
+import { isSameAsSource } from "./translationParser";
 import {
   CommentLine,
   extractCommentLines,
@@ -76,7 +77,7 @@ async function getTranslations(
       const originalByLine = new Map(lines.map((l) => [l.line, l.text]));
       const raw = await translateWithOllama(lines);
       translations = raw.filter(
-        (t) => t.text.toLowerCase() !== (originalByLine.get(t.line) ?? "").toLowerCase()
+        (t) => !isSameAsSource(t.text, originalByLine.get(t.line) ?? "")
       );
     }
   );
@@ -126,7 +127,7 @@ async function getStringTranslations(
       const entryById = new Map(entries.map((e) => [e.id, e]));
       for (const t of raw) {
         const entry = entryById.get(t.line);
-        if (entry && t.text.toLowerCase() !== entry.info.text.toLowerCase()) {
+        if (entry && !isSameAsSource(t.text, entry.info.text)) {
           translated.set(t.line, t.text);
         }
       }
@@ -859,7 +860,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const origByLine = new Map(lines.map((l) => [l.line, l.text]));
             const raw = await translateWithOllama(lines);
             translations = raw.filter(
-              (t) => t.text.toLowerCase() !== (origByLine.get(t.line) ?? "").toLowerCase()
+              (t) => !isSameAsSource(t.text, origByLine.get(t.line) ?? "")
             );
           }
         );

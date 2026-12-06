@@ -7,6 +7,7 @@
  */
 
 import { OllamaConnectionError } from "../ollamaErrors";
+import { isSameAsSource } from "../translationParser";
 import type { LineTranslation } from "../translationParser";
 import {
   CHUNK_SIZE,
@@ -493,7 +494,7 @@ export class AutoTranslateController {
       translated.add(translation.line);
 
       // A translation identical to the source adds nothing to the line.
-      if (translation.text.toLowerCase() === original.toLowerCase()) {
+      if (isSameAsSource(translation.text, original)) {
         state.delete(translation.line);
         // 无需翻译的行不进翻译缓存。
         continue;

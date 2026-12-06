@@ -16,7 +16,7 @@ import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
 import { AutoTranslateController } from "./autoTranslate/controller";
 import { InMemoryTranslationCache } from "./autoTranslate/cache";
-import { createCommentExtractor } from "./autoTranslate/commentExtractor";
+import { createAutoExtractor } from "./autoTranslate/autoExtractor";
 import { computeChangedLines } from "./autoTranslate/changeLines";
 import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
 import { AUTO_TRANSLATE_SETTING_KEYS } from "./autoTranslate/constants";
@@ -967,7 +967,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const autoTranslateController = new AutoTranslateController(
     autoPorts,
     autoEvents,
-    createCommentExtractor(),
+    // 自动翻译的行提取：markdown 走全文翻译，其它语言走注释翻译。
+    createAutoExtractor(),
     // 翻译缓存：会话级内存缓存，不写磁盘、不跨重启保留。
     new InMemoryTranslationCache()
   );

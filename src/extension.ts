@@ -945,6 +945,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const changedLines = computeChangedLines(
           event.contentChanges.map((change) => ({
             startLine: change.range.start.line,
+            endLine: change.range.end.line,
             text: change.text,
           }))
         );

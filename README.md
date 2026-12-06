@@ -70,6 +70,8 @@ npx @vscode/vsce package
 | `vstranslate.overlayColor` | `#4EC9B0` | 内联译文的颜色（十六进制） |
 | `vstranslate.overlayAnchor` | `lineEnd` | 译文显示位置：`lineEnd` 行尾；`lineStart` 行首（不会被 Git blame 等行尾装饰挤到右侧） |
 | `vstranslate.autoTranslate` | `false` | 自动翻译：文件成为活动编辑器时自动翻译注释（Markdown 走全文翻译），并以行内浮层显示（仅 `file` scheme，跳过 `plaintext`；失败只写输出通道，不弹窗） |
+| `vstranslate.autoTranslateConcurrency` | `1` | 自动翻译同时在途的请求数。吞吐收益取决于 Ollama 服务端的并行能力：服务端环境变量 `OLLAMA_NUM_PARALLEL` 必须不小于这个并发数才有收益；扩展无法设置服务端环境变量，需要自己在 Ollama 服务端配置 |
+| `vstranslate.autoTranslateRequestInterval` | `0` | 自动翻译相邻两次派发请求之间的间隔（毫秒）。`0` 表示不额外等待 |
 | `vstranslate.translationPrompt` | 空（使用内置中文提示词） | 自定义提示词，留空则使用内置的“译为简体中文”提示词 |
 
 想快速切换模型：`Cmd/Ctrl+Shift+P` → **VSTranslate: Select Ollama Model**，会从本地 Ollama 读取已安装模型列表。

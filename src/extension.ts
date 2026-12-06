@@ -331,12 +331,17 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
 
 // Prefetches the localized placeholder texts — only when the automatic
 // translation is switched on (ADR 0001).
-function prefetchPlaceholderTexts(): void {
+//
+// `onReady` is called once the texts are in, so the placeholders that are
+// already on screen switch to the target language.
+function prefetchPlaceholderTexts(onReady?: () => void): void {
   const config = vscode.workspace.getConfiguration("vstranslate");
   if (!config.get<boolean>("autoTranslate", false)) { return; }
 
   const ollama = getOllamaConfig();
-  void placeholderTexts.prefetch(ollama.endpoint, ollama.model);
+  void placeholderTexts.prefetch(ollama.endpoint, ollama.model).then(() => {
+    onReady?.();
+  });
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -976,7 +981,8 @@ export function activate(context: vscode.ExtensionContext): void {
   autoTranslateController.start();
 
   // 占位文案本地化（ADR 0001）：自动翻译开启时预取一次本地化文案。
-  prefetchPlaceholderTexts();
+  // 文案到达后刷新已渲染的占位 —— 不用重新翻译。
+  prefetchPlaceholderTexts(() => { autoTranslateController.refreshOverlayTexts(); });
 
   // 模型或 endpoint 变更时清空文案缓存并重新预取；
   // 自动翻译被重新开启时也会在这里预取一次。
@@ -987,7 +993,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ) {
       placeholderTexts.invalidate();
     }
-    prefetchPlaceholderTexts();
+    prefetchPlaceholderTexts(() => { autoTranslateController.refreshOverlayTexts(); });
   });
 
   context.subscriptions.push(

@@ -374,6 +374,18 @@ export class AutoTranslateController {
   }
 
   /**
+   * Refreshes the placeholder texts of the already rendered overlays.
+   *
+   * The localized placeholder texts arrive asynchronously (they come from the
+   * model itself, see ADR 0001). The caller calls this once they are in, so
+   * the placeholders that are already on screen switch to the target
+   * language without retranslating anything.
+   */
+  refreshOverlayTexts(): void {
+    this.rerenderOverlays();
+  }
+
+  /**
    * Starts a new run for a document: the previous run of that document stops
    * dispatching new chunks immediately.
    */
@@ -696,7 +708,26 @@ export class AutoTranslateController {
   /** Renders the whole overlay set of a document (replace-all semantics). */
   private render(doc: AutoTranslateDocument): void {
     const state = this.overlayStates.get(doc.uri);
-    const overlays = [...(state?.values() ?? [])].sort((a, b) => a.line - b.line);
+    const overlays = [...(state?.values() ?? [])]
+      .sort((a, b) => a.line - b.line)
+      .map((overlay) => this.withCurrentPlaceholderText(overlay));
     this.ports.renderOverlays(doc, overlays);
+  }
+
+  /**
+   * Replaces the placeholder text of an overlay with the current one.
+   *
+   * The placeholder texts are localized by the model itself and arrive
+   * asynchronously (ADR 0001), so they are resolved when the overlay is
+   * rendered — never frozen at the start of the translation.
+   */
+  private withCurrentPlaceholderText(overlay: AutoTranslateOverlay): AutoTranslateOverlay {
+    if (overlay.kind === "translating") {
+      return { ...overlay, text: this.ports.getSettings().translatingText };
+    }
+    if (overlay.kind === "error") {
+      return { ...overlay, text: this.ports.getSettings().failedText };
+    }
+    return overlay;
   }
 }

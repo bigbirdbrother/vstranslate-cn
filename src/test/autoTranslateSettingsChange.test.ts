@@ -316,4 +316,56 @@ describe("自动翻译 — 配置变更响应", () => {
     events.settingsHandler!(["vstranslate.translationPrompt"]);
     expect(cache.clearCalls).toBe(3);
   });
+
+  test("改模型、endpoint 或提示词时撤掉已渲染的自动翻译行内浮层", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    // 旧译文已经渲染出来。
+    expect(world.rendered[world.rendered.length - 1].overlays.length).toBeGreaterThan(0);
+
+    // 改模型：旧译文对旧配置已经过时，必须撤掉。
+    events.settingsHandler!(["vstranslate.ollamaModel"]);
+
+    expect(world.cleared).toEqual([DOC_A]);
+
+    // 旧译文不会在之后的重渲染里回来。
+    events.settingsHandler!(["vstranslate.overlayAnchor"]);
+    const last = world.rendered[world.rendered.length - 1];
+    expect(last.overlays).toEqual([]);
+  });
+
+  test("改模型时不会自动发起新的翻译请求", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    const callsBefore = world.calls.length;
+
+    events.settingsHandler!(["vstranslate.ollamaModel"]);
+    await controller.whenIdle();
+
+    expect(world.calls).toHaveLength(callsBefore);
+  });
 });

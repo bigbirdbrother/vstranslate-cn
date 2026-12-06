@@ -678,6 +678,9 @@ export class AutoTranslateController {
     ) {
       // 翻译条件变了：翻译缓存整体失效。
       this.cache.clear();
+      // 已渲染的译文是按旧配置翻译的，对新配置已经过时 —— 撤掉它们。
+      // 不为此自动发起新请求：用户下一次编辑或切换标签页时自然会重译。
+      this.clearRenderedOverlays();
     }
 
     if (keys.has(SETTING_AUTO_TRANSLATE) && settings.enabled) {
@@ -696,6 +699,19 @@ export class AutoTranslateController {
       this.overlayStates.delete(uri);
     }
     this.documents.clear();
+  }
+
+  /**
+   * Removes the rendered translations without forgetting the documents.
+   *
+   * Used when the translation conditions changed: the rendered translations
+   * belong to the old configuration and must not stay on screen.
+   */
+  private clearRenderedOverlays(): void {
+    for (const [uri, doc] of [...this.documents]) {
+      this.ports.clearOverlays(doc);
+      this.overlayStates.delete(uri);
+    }
   }
 
   /** Renders the existing overlay states again (new look, no new request). */

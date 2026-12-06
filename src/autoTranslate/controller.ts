@@ -10,6 +10,7 @@ import { OllamaConnectionError } from "../ollamaErrors";
 import type { LineTranslation } from "../translationParser";
 import {
   CHUNK_SIZE,
+  EDIT_DEBOUNCE_MS,
   SETTING_AUTO_TRANSLATE,
   SETTING_OLLAMA_ENDPOINT,
   SETTING_OLLAMA_MODEL,
@@ -112,6 +113,11 @@ export class AutoTranslateController {
   private readonly cancelSignals = new Map<string, { token: number; resolve: () => void }>();
   /** 在途的块任务（跨运行）：`whenIdle` 要等它们跑完。 */
   private readonly inFlightTasks = new Set<Promise<void>>();
+  /**
+   * 编辑防抖定时器（按 URI）：每次编辑都重置，停顿 EDIT_DEBOUNCE_MS 之后
+   * 触发重新提取与重译。
+   */
+  private readonly debounceTimers = new Map<string, unknown>();
   /** 当前活动文档的 URI —— 切换标签页时用它取消上一个文件的队列。 */
   private activeUri: string | undefined;
 
@@ -145,6 +151,13 @@ export class AutoTranslateController {
       this.disposables.push(settingsSubscription);
     }
 
+    const documentSubscription = this.events.onDidChangeDocument((doc, changedLines) => {
+      this.handleDocumentChanged(doc, changedLines);
+    });
+    if (documentSubscription) {
+      this.disposables.push(documentSubscription);
+    }
+
     const current = this.events.getActiveDocument();
     if (current) {
       this.activeUri = current.uri;
@@ -157,6 +170,10 @@ export class AutoTranslateController {
       disposable.dispose();
     }
     this.disposables = [];
+    for (const handle of this.debounceTimers.values()) {
+      this.ports.clearTimeout(handle);
+    }
+    this.debounceTimers.clear();
     this.cancelAllRuns();
   }
 
@@ -195,6 +212,9 @@ export class AutoTranslateController {
     // The queue is dispatched from top to bottom.
     const ordered = [...lines].sort((a, b) => a.line - b.line);
 
+    // 派发时的行内容快照：在途结果应用前用它校验该行是否还是派发时的内容。
+    const contentSnapshot = this.snapshotLineContents(doc, ordered);
+
     // 翻译缓存：命中的行直接显示译文（不经过翻译中占位），只有未命中的行入队。
     const state = new Map<number, AutoTranslateOverlay>();
     const pending: AutoTranslateLine[] = [];
@@ -223,7 +243,7 @@ export class AutoTranslateController {
     const chunks = chunkLines(pending);
     if (chunks.length === 0) { return; }
 
-    await this.runQueue(doc, chunks, state, settings, token, cancelled);
+    await this.runQueue(doc, chunks, state, settings, token, cancelled, contentSnapshot);
   }
 
   /**
@@ -241,7 +261,8 @@ export class AutoTranslateController {
     state: Map<number, AutoTranslateOverlay>,
     settings: AutoTranslateSettings,
     token: number,
-    cancelled: Promise<void>
+    cancelled: Promise<void>,
+    contentSnapshot: Map<number, string>
   ): Promise<void> {
     const concurrency = Math.max(1, Math.trunc(settings.concurrency) || 1);
     const intervalMs = Math.max(0, settings.requestIntervalMs);
@@ -256,7 +277,7 @@ export class AutoTranslateController {
     /** Applies the outcome of one chunk to the overlay state. */
     const handleOutcome = (chunk: LineChunk, outcome: ChunkOutcome): void => {
       if (outcome.status === "ok") {
-        this.applyTranslations(doc, chunk, outcome.translations, state, settings);
+        this.applyTranslations(doc, chunk, outcome.translations, state, settings, contentSnapshot);
       } else {
         this.markChunkFailed(chunk, state, settings, outcome.error);
         this.ports.log(
@@ -440,7 +461,8 @@ export class AutoTranslateController {
     chunk: LineChunk,
     translations: LineTranslation[],
     state: Map<number, AutoTranslateOverlay>,
-    settings: AutoTranslateSettings
+    settings: AutoTranslateSettings,
+    contentSnapshot: Map<number, string>
   ): void {
     const originalByLine = new Map(chunk.lines.map((line) => [line.line, line.text]));
     const translated = new Set<number>();
@@ -461,7 +483,13 @@ export class AutoTranslateController {
       }
 
       // 译文写回翻译缓存：下次遇到同样的内容直接复用。
+      // 键用的是派发时的内容，内容变了的行之后不会误命中。
       this.cache.set(doc.uri, translation.line, original, translation.text);
+
+      // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
+      if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {
+        continue;
+      }
 
       state.set(translation.line, {
         line: translation.line,
@@ -484,6 +512,43 @@ export class AutoTranslateController {
     }
   }
 
+  /**
+   * 记录每一条注释行当前的源码行内容 —— 在途结果应用前用它校验这一行
+   * 是否还是派发时的内容。
+   */
+  private snapshotLineContents(
+    doc: AutoTranslateDocument,
+    lines: AutoTranslateLine[]
+  ): Map<number, string> {
+    const snapshot = new Map<number, string>();
+    for (const line of lines) {
+      const text = this.currentLineText(doc, line.line);
+      if (text !== undefined) { snapshot.set(line.line, text); }
+    }
+    return snapshot;
+  }
+
+  /** 读取某一行当前的源码行内容；行不存在时是 undefined。 */
+  private currentLineText(doc: AutoTranslateDocument, line: number): string | undefined {
+    try {
+      return doc.lineAt(line).text;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 这一行在派发之后是否还是派发时的内容。 */
+  private lineContentUnchanged(
+    doc: AutoTranslateDocument,
+    line: number,
+    contentSnapshot: Map<number, string>
+  ): boolean {
+    const dispatched = contentSnapshot.get(line);
+    if (dispatched === undefined) { return false; }
+    const current = this.currentLineText(doc, line);
+    return current !== undefined && current === dispatched;
+  }
+
   /** Turns every line of a chunk into a failed placeholder. */
   private markChunkFailed(
     chunk: LineChunk,
@@ -499,6 +564,66 @@ export class AutoTranslateController {
         error,
       });
     }
+  }
+
+  /**
+   * Reacts to an edit of a document.
+   *
+   * The affected lines switch to the 翻译中占位 right away: the old
+   * translation belongs to the text before the edit and must not be shown
+   * any more. The chunks of the file that are not dispatched yet are
+   * cancelled, and the document is translated again once the user stops
+   * typing for EDIT_DEBOUNCE_MS milliseconds.
+   */
+  private handleDocumentChanged(
+    doc: AutoTranslateDocument,
+    changedLines: readonly number[]
+  ): void {
+    const settings = this.ports.getSettings();
+    if (!settings.enabled) { return; }
+    if (!isEligibleDocument(doc)) { return; }
+
+    // 编辑：该文件未派发的块不再派发（已在途的块不打断，跑完仍写翻译缓存）。
+    this.cancelRun(doc.uri);
+
+    // 受影响的行立刻换成翻译中占位（不显示过时译文）。
+    const state = this.overlayStates.get(doc.uri);
+    if (state) {
+      this.documents.set(doc.uri, doc);
+      let touched = false;
+      for (const line of changedLines) {
+        if (!state.has(line)) { continue; }
+        state.set(line, {
+          line,
+          text: settings.translatingText,
+          kind: "translating",
+        });
+        touched = true;
+      }
+      if (touched) {
+        this.render(doc);
+      }
+    }
+
+    // 防抖：每次编辑都重置计时器，停顿之后重新提取并重译。
+    this.scheduleDebounced(doc);
+  }
+
+  /**
+   * Schedules the retranslation of an edited document.
+   *
+   * Every edit resets the timer: the document is translated again only after
+   * the user stopped typing for EDIT_DEBOUNCE_MS milliseconds.
+   */
+  private scheduleDebounced(doc: AutoTranslateDocument): void {
+    if (this.debounceTimers.has(doc.uri)) {
+      this.ports.clearTimeout(this.debounceTimers.get(doc.uri));
+    }
+    const handle = this.ports.setTimeout(() => {
+      this.debounceTimers.delete(doc.uri);
+      this.schedule(doc);
+    }, EDIT_DEBOUNCE_MS);
+    this.debounceTimers.set(doc.uri, handle);
   }
 
   /**

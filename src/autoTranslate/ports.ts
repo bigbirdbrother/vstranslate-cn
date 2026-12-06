@@ -61,9 +61,14 @@ export interface AutoTranslateEventSource {
   onDidChangeActiveDocument(
     callback: (doc: AutoTranslateDocument | undefined) => void
   ): AutoTranslateDisposable | void;
-  /** The content of a document changed. */
+  /**
+   * The content of a document changed.
+   *
+   * `changedLines` are the 0-based line numbers the change affected (in the
+   * new document) — inserted lines count as changed too.
+   */
   onDidChangeDocument(
-    callback: (doc: AutoTranslateDocument) => void
+    callback: (doc: AutoTranslateDocument, changedLines: readonly number[]) => void
   ): AutoTranslateDisposable | void;
   /**
    * Any vstranslate setting changed.

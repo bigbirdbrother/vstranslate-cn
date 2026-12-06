@@ -19,9 +19,6 @@ const DEFAULT_SETTINGS: AutoTranslateSettings = {
   enabled: true,
   concurrency: 1,
   requestIntervalMs: 0,
-  anchor: "lineEnd",
-  color: "#4EC9B0",
-  errorColor: "#F14C4C",
   translatingText: "翻译中",
   failedText: "翻译失败",
 };
@@ -162,14 +159,6 @@ function commentLines(count: number): { line: number; text: string }[] {
 
 function extractorOf(lines: { line: number; text: string }[]): LineExtractor {
   return { extract: () => lines };
-}
-
-/** 按行号取出某次渲染里的浮层。 */
-function overlayAt(
-  render: { overlays: AutoTranslateOverlay[] },
-  line: number
-): AutoTranslateOverlay | undefined {
-  return render.overlays.find((o) => o.line === line);
 }
 
 // ---------------------------------------------------------------------------

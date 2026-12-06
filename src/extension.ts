@@ -319,11 +319,6 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
       0,
       Math.trunc(config.get<number>("autoTranslateRequestInterval", 0)) || 0
     ),
-    anchor: config.get<string>("overlayAnchor", "lineEnd") === "lineStart"
-      ? "lineStart"
-      : "lineEnd",
-    color: config.get<string>("overlayColor", "#4EC9B0"),
-    errorColor: "#F14C4C",
     translatingText: texts.translatingText,
     failedText: texts.failedText,
   };

@@ -19,9 +19,6 @@ const LOCALIZED_SETTINGS: AutoTranslateSettings = {
   enabled: true,
   concurrency: 1,
   requestIntervalMs: 0,
-  anchor: "lineEnd",
-  color: "#4EC9B0",
-  errorColor: "#F14C4C",
   translatingText: "Traduciendo",
   failedText: "Falló la traducción",
 };

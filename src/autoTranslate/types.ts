@@ -38,14 +38,17 @@ export interface AutoTranslateDocument {
   lineAt(line: number): { text: string };
 }
 
-/** Snapshot of the settings the controller needs. */
+/**
+ * Snapshot of the settings the controller needs.
+ *
+ * The look of the inline overlays (anchor, colors) is not part of it: the
+ * rendering side reads the vscode configuration directly, so there is exactly
+ * one source of truth for it.
+ */
 export interface AutoTranslateSettings {
   enabled: boolean;
   concurrency: number;
   requestIntervalMs: number;
-  anchor: "lineEnd" | "lineStart";
-  color: string;
-  errorColor: string;
   /** Localized "translating" placeholder text. */
   translatingText: string;
   /** Localized "failed" placeholder text. */

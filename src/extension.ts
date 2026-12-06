@@ -20,7 +20,16 @@ import { InMemoryTranslationCache } from "./autoTranslate/cache";
 import { createAutoExtractor } from "./autoTranslate/autoExtractor";
 import { computeChangedLines } from "./autoTranslate/changeLines";
 import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
-import { AUTO_TRANSLATE_SETTING_KEYS } from "./autoTranslate/constants";
+import {
+  AUTO_TRANSLATE_SETTING_KEYS,
+  CONFIG_SECTION,
+  SETTING_AUTO_TRANSLATE,
+  SETTING_AUTO_TRANSLATE_CONCURRENCY,
+  SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL,
+  SETTING_OLLAMA_ENDPOINT,
+  SETTING_OLLAMA_MODEL,
+  settingName,
+} from "./autoTranslate/constants";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -308,17 +317,20 @@ const placeholderTexts = new PlaceholderTextProvider(
 
 // Reads the settings snapshot the auto-translation controller needs.
 function readAutoTranslateSettings(): AutoTranslateSettings {
-  const config = vscode.workspace.getConfiguration("vstranslate");
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const ollama = getOllamaConfig();
   // 占位文案来自本地化缓存；本地化还没回来时是写死的中文。
   const texts = placeholderTexts.texts(ollama.endpoint, ollama.model);
   return {
-    enabled: config.get<boolean>("autoTranslate", false),
+    enabled: config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false),
     // 并发数至少为 1，请求间隔不小于 0。
-    concurrency: Math.max(1, Math.trunc(config.get<number>("autoTranslateConcurrency", 1)) || 1),
+    concurrency: Math.max(
+      1,
+      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_CONCURRENCY), 1)) || 1
+    ),
     requestIntervalMs: Math.max(
       0,
-      Math.trunc(config.get<number>("autoTranslateRequestInterval", 0)) || 0
+      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL), 0)) || 0
     ),
     translatingText: texts.translatingText,
     failedText: texts.failedText,
@@ -331,8 +343,8 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
 // `onReady` is called once the texts are in, so the placeholders that are
 // already on screen switch to the target language.
 function prefetchPlaceholderTexts(onReady?: () => void): void {
-  const config = vscode.workspace.getConfiguration("vstranslate");
-  if (!config.get<boolean>("autoTranslate", false)) { return; }
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+  if (!config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false)) { return; }
 
   const ollama = getOllamaConfig();
   void placeholderTexts.prefetch(ollama.endpoint, ollama.model).then(() => {
@@ -797,7 +809,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const currentModel = vscode.workspace.getConfiguration("vstranslate").get<string>("ollamaModel", "");
+      const currentModel = vscode.workspace
+        .getConfiguration(CONFIG_SECTION)
+        .get<string>(settingName(SETTING_OLLAMA_MODEL), "");
       const items = models!.map((name) => ({
         label: name,
         description: name === currentModel ? "current" : undefined,
@@ -806,7 +820,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const pick = await vscode.window.showQuickPick(items, { placeHolder: "Select an Ollama model" });
       if (!pick) { return; }
 
-      await vscode.workspace.getConfiguration("vstranslate").update("ollamaModel", pick.label, vscode.ConfigurationTarget.Global);
+      await vscode.workspace
+        .getConfiguration(CONFIG_SECTION)
+        .update(settingName(SETTING_OLLAMA_MODEL), pick.label, vscode.ConfigurationTarget.Global);
       vscode.window.showInformationMessage(`VSTranslate: Model set to "${pick.label}".`);
     }
   );
@@ -984,8 +1000,8 @@ export function activate(context: vscode.ExtensionContext): void {
   // 自动翻译被重新开启时也会在这里预取一次。
   const placeholderConfigListener = vscode.workspace.onDidChangeConfiguration((event) => {
     if (
-      event.affectsConfiguration("vstranslate.ollamaModel") ||
-      event.affectsConfiguration("vstranslate.ollamaEndpoint")
+      event.affectsConfiguration(SETTING_OLLAMA_MODEL) ||
+      event.affectsConfiguration(SETTING_OLLAMA_ENDPOINT)
     ) {
       placeholderTexts.invalidate();
     }

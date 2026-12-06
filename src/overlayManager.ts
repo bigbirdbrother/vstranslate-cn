@@ -1,6 +1,13 @@
 import * as vscode from "vscode";
 import type { LineTranslation } from "./translationParser";
 import type { AutoTranslateOverlay } from "./autoTranslate/types";
+import {
+  CONFIG_SECTION,
+  SETTING_AUTO_TRANSLATE,
+  SETTING_OVERLAY_ANCHOR,
+  SETTING_OVERLAY_COLOR,
+  settingName,
+} from "./autoTranslate/constants";
 
 /** Inline overlay text longer than this is truncated with an ellipsis. */
 const MAX_INLINE_LENGTH = 120;
@@ -54,8 +61,8 @@ export class OverlayManager {
 
     // Rebuild decoration types when settings change (e.g. color update)
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("vstranslate.overlayColor") ||
-          e.affectsConfiguration("vstranslate.overlayAnchor")) {
+      if (e.affectsConfiguration(SETTING_OVERLAY_COLOR) ||
+          e.affectsConfiguration(SETTING_OVERLAY_ANCHOR)) {
         this.manualDecorationType.dispose();
         this.manualDecorationType = this.createDecorationType();
         this.autoDecorationType.dispose();
@@ -67,7 +74,7 @@ export class OverlayManager {
       // Switching the automatic translation off removes its inline overlays
       // right away — the manual translation's inline overlays stay.
       if (
-        e.affectsConfiguration("vstranslate.autoTranslate") &&
+        e.affectsConfiguration(SETTING_AUTO_TRANSLATE) &&
         !this.isAutoTranslateEnabled()
       ) {
         this.clearAllAutoOverlays();
@@ -280,22 +287,22 @@ export class OverlayManager {
 
   private getOverlayColor(): string {
     return vscode.workspace
-      .getConfiguration("vstranslate")
-      .get<string>("overlayColor", "#4EC9B0");
+      .getConfiguration(CONFIG_SECTION)
+      .get<string>(settingName(SETTING_OVERLAY_COLOR), "#4EC9B0");
   }
 
   /** Whether the automatic translation is switched on. */
   private isAutoTranslateEnabled(): boolean {
     return vscode.workspace
-      .getConfiguration("vstranslate")
-      .get<boolean>("autoTranslate", false);
+      .getConfiguration(CONFIG_SECTION)
+      .get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false);
   }
 
   private isRenderAtLineStart(): boolean {
     return (
       vscode.workspace
-        .getConfiguration("vstranslate")
-        .get<string>("overlayAnchor", "lineEnd") === "lineStart"
+        .getConfiguration(CONFIG_SECTION)
+        .get<string>(settingName(SETTING_OVERLAY_ANCHOR), "lineEnd") === "lineStart"
     );
   }
 

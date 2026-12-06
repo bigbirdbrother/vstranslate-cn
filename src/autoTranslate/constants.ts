@@ -11,6 +11,19 @@ export const CHUNK_SIZE = 30;
 /** Delay after the last edit before the document is translated again. */
 export const EDIT_DEBOUNCE_MS = 1500;
 
+/** 配置节名。 */
+export const CONFIG_SECTION = "vstranslate";
+
+/**
+ * 配置项的相对名 —— 配合 `getConfiguration(CONFIG_SECTION)` 读取。
+ *
+ * 完整键（`vstranslate.xxx`）用于 `affectsConfiguration`，相对名（`xxx`）
+ * 用于 `get` / `update`；两者由同一处推导，避免各写各的字面量。
+ */
+export function settingName(fullKey: string): string {
+  return fullKey.slice(CONFIG_SECTION.length + 1);
+}
+
 /** 配置键：自动翻译开关。 */
 export const SETTING_AUTO_TRANSLATE = "vstranslate.autoTranslate";
 /** 配置键：行内浮层的锚点。 */
@@ -23,6 +36,10 @@ export const SETTING_OLLAMA_MODEL = "vstranslate.ollamaModel";
 export const SETTING_OLLAMA_ENDPOINT = "vstranslate.ollamaEndpoint";
 /** 配置键：翻译提示词。 */
 export const SETTING_TRANSLATION_PROMPT = "vstranslate.translationPrompt";
+/** 配置键：自动翻译的并发数。 */
+export const SETTING_AUTO_TRANSLATE_CONCURRENCY = "vstranslate.autoTranslateConcurrency";
+/** 配置键：自动翻译的请求间隔。 */
+export const SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL = "vstranslate.autoTranslateRequestInterval";
 
 /**
  * 自动翻译关心的配置键 —— 接线层用它逐项判断哪些配置变了，

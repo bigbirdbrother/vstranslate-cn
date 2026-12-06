@@ -44,6 +44,15 @@ When your output names a domain concept (in an issue title, a refactor proposal,
 
 If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
 
+## Banned words are checked, not just advised
+
+The `_Avoid_` lists in `GLOSSARY.md` are enforced by a script, not by reviewer attention:
+
+- `npm run lint:terms` — fails when a banned word appears in the sources, the docs or the manifest. CI runs it.
+- `npm run lint:terms:tracker` — the same check over the issue bodies (a word inside quotes is a citation and does not count).
+
+When a check fails, change the wording. Editing the glossary to make the check pass is never the fix — the glossary is the source of truth for what the project calls things.
+
 ## Flag ADR conflicts
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:

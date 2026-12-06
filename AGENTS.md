@@ -12,4 +12,4 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` at the repo root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` at the repo root, ADRs in `docs/adr/`. The glossary's banned words are enforced by `npm run lint:terms` — see `docs/agents/domain.md`.

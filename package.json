@@ -287,6 +287,8 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src",
+    "lint:terms": "node scripts/check-terms.mjs",
+    "lint:terms:tracker": "node scripts/check-terms.mjs --tracker",
     "test": "jest"
   },
   "devDependencies": {

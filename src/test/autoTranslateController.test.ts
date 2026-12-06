@@ -159,8 +159,9 @@ describe("AutoTranslateController — 触发自动翻译", () => {
     await controller.whenIdle();
 
     expect(world.translateCalls).toHaveLength(1);
-    expect(world.rendered).toHaveLength(1);
-    expect(world.rendered[0].uri).toBe("file:///workspace/b.ts");
+    // 先渲染翻译中占位，再渲染译文。
+    expect(world.rendered).toHaveLength(2);
+    expect(world.rendered.every((r) => r.uri === "file:///workspace/b.ts")).toBe(true);
   });
 
   test("没有活动编辑器时不触发翻译", async () => {
@@ -195,6 +196,14 @@ describe("AutoTranslateController — 译文渲染", () => {
 
     expect(world.rendered).toEqual([
       {
+        // 先显示翻译中占位。
+        uri: "file:///workspace/a.ts",
+        overlays: [
+          { line: 0, text: "翻译中", kind: "translating" },
+          { line: 2, text: "翻译中", kind: "translating" },
+        ],
+      },
+      {
         uri: "file:///workspace/a.ts",
         overlays: [
           { line: 0, text: "译文0", kind: "translation" },
@@ -215,7 +224,9 @@ describe("AutoTranslateController — 译文渲染", () => {
     await controller.whenIdle();
 
     expect(world.translateCalls).toHaveLength(1);
-    expect(world.rendered).toHaveLength(0);
+    // 占位先出现，译文与原文相同时最终没有浮层。
+    expect(world.rendered).toHaveLength(2);
+    expect(world.rendered[world.rendered.length - 1].overlays).toEqual([]);
   });
 });
 
@@ -268,7 +279,7 @@ describe("AutoTranslateController — 关闭与失败", () => {
     expect(world.rendered).toHaveLength(0);
   });
 
-  test("翻译失败只写日志，不渲染浮层", async () => {
+  test("翻译失败只写日志并显示错误占位", async () => {
     const world = new FakeWorld();
     world.translateImpl = async () => {
       throw new Error("连接失败");
@@ -280,7 +291,12 @@ describe("AutoTranslateController — 关闭与失败", () => {
     controller.start();
     await controller.whenIdle();
 
-    expect(world.rendered).toHaveLength(0);
     expect(world.logs.join("\n")).toContain("连接失败");
+    // 自动流程不弹通知：失败只落在输出通道与错误占位上。
+    expect(world.cleared).toEqual([]);
+    expect(world.rendered[world.rendered.length - 1].overlays).toEqual([
+      { line: 0, text: "翻译失败", kind: "error", error: "连接失败" },
+      { line: 2, text: "翻译失败", kind: "error", error: "连接失败" },
+    ]);
   });
 });

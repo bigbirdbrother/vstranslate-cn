@@ -3,6 +3,7 @@ import * as http from "http";
 import * as vscode from "vscode";
 import { parseTranslationResponse } from "./translationParser";
 import type { LineTranslation } from "./translationParser";
+import { OllamaConnectionError } from "./ollamaErrors";
 
 export type { LineTranslation } from "./translationParser";
 
@@ -91,7 +92,7 @@ export async function getOllamaModels(): Promise<string[]> {
       }
     );
 
-    req.on("error", (err) => reject(new Error(`Connection failed: ${err.message}`)));
+    req.on("error", (err) => reject(new OllamaConnectionError(`Connection failed: ${err.message}`)));
     req.setTimeout(10000, () => {
       req.destroy();
       reject(new Error("Request timed out after 10s while fetching models."));
@@ -168,7 +169,7 @@ function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
 
     req.on("error", (err) => {
       log(`Connection failed: ${err.message}`);
-      reject(new Error(`Connection failed: ${err.message}`));
+      reject(new OllamaConnectionError(`Connection failed: ${err.message}`));
     });
     if (config.timeoutMs > 0) {
       req.setTimeout(config.timeoutMs, () => {

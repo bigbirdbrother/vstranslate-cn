@@ -2,6 +2,7 @@ import {
   extractComment,
   extractCommentLines,
   expandRangeForBlocks,
+  opensUnclosedBlock,
   DocLike,
   CommentSyntax,
   COMMENT_PREFIXES,
@@ -388,5 +389,29 @@ describe("extractCommentLines — 逐行提取注释", () => {
       prefixStart: 0,
       suffix: "",
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// opensUnclosedBlock —— 块注释扫描的共享判定
+// ---------------------------------------------------------------------------
+
+describe("opensUnclosedBlock", () => {
+  const block = { open: "/*", close: "*/" };
+
+  test("开启了一个没有在本行闭合的块注释", () => {
+    expect(opensUnclosedBlock("/* 开头", block)).toBe(true);
+  });
+
+  test("本行已经闭合的块注释不算开启", () => {
+    expect(opensUnclosedBlock("/* 一行写完 */", block)).toBe(false);
+  });
+
+  test("没有块注释标记的行不算开启", () => {
+    expect(opensUnclosedBlock("// 行注释", block)).toBe(false);
+  });
+
+  test("闭合标记出现在开启标记之前不算本行闭合", () => {
+    expect(opensUnclosedBlock("*/ 结尾 /* 又开了", block)).toBe(true);
   });
 });

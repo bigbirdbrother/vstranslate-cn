@@ -10,7 +10,7 @@
 
 ## 功能
 
-- 把注释翻译成中文（或任意语言），以内联装饰形式显示在原文右侧，不修改文件
+- 把注释翻译成中文（或任意语言），以行内浮层形式显示在原文右侧，不修改文件
 - 支持 `//`、`#`、`--`、`%`、`;`、`/* */`、`<!-- -->` 等常见注释风格
 - 支持整行注释、代码行尾注释、多行块注释
 - 自动跳过已是目标语言的行，只显示真正翻译过的内容（译文与原文相同即丢弃）
@@ -68,8 +68,10 @@ npx @vscode/vsce package
 | `vstranslate.ollamaApiKey` | 空 | 如果 Ollama 需要鉴权则填写 |
 | `vstranslate.ollamaTimeout` | `30` | 请求超时（秒），`-1` 表示不超时 |
 | `vstranslate.overlayColor` | `#4EC9B0` | 内联译文的颜色（十六进制） |
-| `vstranslate.overlayAnchor` | `lineEnd` | 译文显示位置：`lineEnd` 行尾；`lineStart` 行首（不会被 Git blame 等行尾装饰挤到右侧） |
-| `vstranslate.autoTranslate` | `false` | 自动翻译：文件成为活动编辑器时自动翻译整文件注释，并以行内浮层显示（仅 `file` scheme，跳过 `plaintext`；失败只写输出通道，不弹窗） |
+| `vstranslate.overlayAnchor` | `lineEnd` | 译文显示位置：`lineEnd` 行尾；`lineStart` 行首（不会被 Git blame 等行尾标记挤到右侧） |
+| `vstranslate.autoTranslate` | `false` | 自动翻译：文件成为活动编辑器时自动翻译注释（Markdown 走全文翻译），并以行内浮层显示（仅 `file` scheme，跳过 `plaintext`；失败只写输出通道，不弹窗） |
+| `vstranslate.autoTranslateConcurrency` | `1` | 自动翻译同时在途的请求数。吞吐收益取决于 Ollama 服务端的并行能力：服务端环境变量 `OLLAMA_NUM_PARALLEL` 必须不小于这个并发数才有收益；扩展无法设置服务端环境变量，需要自己在 Ollama 服务端配置 |
+| `vstranslate.autoTranslateRequestInterval` | `0` | 自动翻译相邻两次派发请求之间的间隔（毫秒）。`0` 表示不额外等待 |
 | `vstranslate.translationPrompt` | 空（使用内置中文提示词） | 自定义提示词，留空则使用内置的“译为简体中文”提示词 |
 
 想快速切换模型：`Cmd/Ctrl+Shift+P` → **VSTranslate: Select Ollama Model**，会从本地 Ollama 读取已安装模型列表。
@@ -122,7 +124,7 @@ npx @vscode/vsce package
 
 4. 移动光标或改变选区会自动清除浮层；手动清除：`Cmd/Ctrl+Shift+P` → **VSTranslate: Clear Translation Overlay**
 
-**整文件 / 整工作区翻译**：`Cmd/Ctrl+Shift+P` → **VSTranslate: Translate File** / **VSTranslate: Translate Workspace**，完成后会提供撤销入口。
+**整个文件 / 整个工作区翻译**：`Cmd/Ctrl+Shift+P` → **VSTranslate: Translate File** / **VSTranslate: Translate Workspace**，完成后会提供撤销入口。
 
 ---
 
@@ -155,7 +157,7 @@ npx @vscode/vsce package
 跨行句子（比如 JSDoc 多行注释）有时会被模型合并成一行输出。0.5.4 起会自动对缺失的行逐行补译，日志里会记录 `Missing translations ... retrying individually`。
 
 **请求超时？**
-调大 `vstranslate.ollamaTimeout`，首次加载模型或整文件翻译时尤其需要。也可以在 Ollama 侧设置 `OLLAMA_KEEP_ALIVE` 让模型常驻内存。
+调大 `vstranslate.ollamaTimeout`，首次加载模型或翻译整个文件时尤其需要。也可以在 Ollama 侧设置 `OLLAMA_KEEP_ALIVE` 让模型常驻内存。
 
 ---
 

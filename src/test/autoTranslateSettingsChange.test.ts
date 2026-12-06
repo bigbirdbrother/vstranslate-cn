@@ -1,9 +1,16 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import {
+  AUTO_TRANSLATE_SETTING_KEYS,
+  SETTINGS_CHANGING_APPEARANCE,
+  SETTINGS_INVALIDATING_TRANSLATIONS,
+  SETTINGS_TOGGLING_TRANSLATION,
+} from "../autoTranslate/constants";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
   LineExtractor,
   TranslationCache,
+  TranslationCacheKey,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -19,9 +26,6 @@ const DEFAULT_SETTINGS: AutoTranslateSettings = {
   enabled: true,
   concurrency: 1,
   requestIntervalMs: 0,
-  anchor: "lineEnd",
-  color: "#4EC9B0",
-  errorColor: "#F14C4C",
   translatingText: "翻译中",
   failedText: "翻译失败",
 };
@@ -104,13 +108,13 @@ class FakeCache implements TranslationCache {
     this.entries.set(FakeCache.key(uri, line, content), translation);
   }
 
-  get(uri: string, line: number, content: string): string | undefined {
-    return this.entries.get(FakeCache.key(uri, line, content));
+  get(key: TranslationCacheKey): string | undefined {
+    return this.entries.get(FakeCache.key(key.uri, key.line, key.content));
   }
 
-  set(uri: string, line: number, content: string, translation: string): void {
-    this.entries.set(FakeCache.key(uri, line, content), translation);
-    this.sets.push({ uri, line, content, translation });
+  set(key: TranslationCacheKey, translation: string): void {
+    this.entries.set(FakeCache.key(key.uri, key.line, key.content), translation);
+    this.sets.push({ uri: key.uri, line: key.line, content: key.content, translation });
   }
 
   clear(): void {
@@ -164,20 +168,12 @@ function extractorOf(lines: { line: number; text: string }[]): LineExtractor {
   return { extract: () => lines };
 }
 
-/** 按行号取出某次渲染里的浮层。 */
-function overlayAt(
-  render: { overlays: AutoTranslateOverlay[] },
-  line: number
-): AutoTranslateOverlay | undefined {
-  return render.overlays.find((o) => o.line === line);
-}
-
 // ---------------------------------------------------------------------------
 // 配置变更响应
 // ---------------------------------------------------------------------------
 
 describe("自动翻译 — 配置变更响应", () => {
-  test("关闭自动翻译时立即清除自动浮层", async () => {
+  test("关闭自动翻译时立即清除自动翻译的行内浮层", async () => {
     const world = new FakeWorld();
     const cache = new FakeCache();
     const events = new FakeEvents();
@@ -258,7 +254,7 @@ describe("自动翻译 — 配置变更响应", () => {
     ]);
   });
 
-  test("改锚点或颜色时用已有浮层状态重新渲染，不重新请求", async () => {
+  test("改锚点或颜色不会重新请求翻译", async () => {
     const world = new FakeWorld();
     const cache = new FakeCache();
     const events = new FakeEvents();
@@ -274,19 +270,36 @@ describe("自动翻译 — 配置变更响应", () => {
     await controller.whenIdle();
 
     const callsBefore = world.calls.length;
-    const rendersBefore = world.rendered.length;
 
     events.settingsHandler!(["vstranslate.overlayAnchor"]);
     events.settingsHandler!(["vstranslate.overlayColor"]);
 
     // 没有重新发请求。
     expect(world.calls).toHaveLength(callsBefore);
-    // 但用已有的浮层状态重新渲染了。
-    expect(world.rendered.length).toBeGreaterThan(rendersBefore);
+  });
 
-    const last = world.rendered[world.rendered.length - 1];
-    expect(overlayAt(last, 0)).toEqual({ line: 0, text: "译文0", kind: "translation" });
-    expect(overlayAt(last, 1)).toEqual({ line: 1, text: "译文1", kind: "translation" });
+  test("改锚点或颜色不由控制器重渲染（由 OverlayManager 负责）", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    const rendersBefore = world.rendered.length;
+
+    events.settingsHandler!(["vstranslate.overlayAnchor"]);
+    events.settingsHandler!(["vstranslate.overlayColor"]);
+
+    // 控制器不重复渲染：新外观由 OverlayManager 那边负责。
+    expect(world.rendered).toHaveLength(rendersBefore);
   });
 
   test("改模型、endpoint 或提示词时翻译缓存整体失效", async () => {
@@ -304,16 +317,105 @@ describe("自动翻译 — 配置变更响应", () => {
     controller.start();
     await controller.whenIdle();
 
-    expect(cache.get(DOC_A, 0, "注释0")).toBe("译文0");
+    expect(cache.get({ uri: DOC_A, line: 0, content: "注释0" })).toBe("译文0");
 
     events.settingsHandler!(["vstranslate.ollamaModel"]);
     expect(cache.clearCalls).toBe(1);
-    expect(cache.get(DOC_A, 0, "注释0")).toBeUndefined();
+    expect(cache.get({ uri: DOC_A, line: 0, content: "注释0" })).toBeUndefined();
 
     events.settingsHandler!(["vstranslate.ollamaEndpoint"]);
     expect(cache.clearCalls).toBe(2);
 
     events.settingsHandler!(["vstranslate.translationPrompt"]);
     expect(cache.clearCalls).toBe(3);
+  });
+
+  test("改模型、endpoint 或提示词时撤掉已渲染的自动翻译行内浮层", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    // 旧译文已经渲染出来。
+    expect(world.rendered[world.rendered.length - 1].overlays.length).toBeGreaterThan(0);
+
+    // 改模型：旧译文对旧配置已经过时，必须撤掉。
+    events.settingsHandler!(["vstranslate.ollamaModel"]);
+
+    expect(world.cleared).toEqual([DOC_A]);
+
+    // 旧译文不会在之后的重渲染里回来。
+    controller.refreshOverlayTexts();
+    const last = world.rendered[world.rendered.length - 1];
+    expect(last.overlays).toEqual([]);
+  });
+
+  test("改模型时不会自动发起新的翻译请求", async () => {
+    const world = new FakeWorld();
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument();
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractorOf(commentLines(2)),
+      cache
+    );
+    controller.start();
+    await controller.whenIdle();
+
+    const callsBefore = world.calls.length;
+
+    events.settingsHandler!(["vstranslate.ollamaModel"]);
+    await controller.whenIdle();
+
+    expect(world.calls).toHaveLength(callsBefore);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 配置键 → 响应方式的映射表
+// ---------------------------------------------------------------------------
+
+describe("自动翻译 — 配置键响应映射表", () => {
+  test("每个映射表里的键都属于自动翻译关心的配置键", () => {
+    const watched = new Set(AUTO_TRANSLATE_SETTING_KEYS);
+    for (const key of [
+      ...SETTINGS_TOGGLING_TRANSLATION,
+      ...SETTINGS_INVALIDATING_TRANSLATIONS,
+      ...SETTINGS_CHANGING_APPEARANCE,
+    ]) {
+      expect(watched.has(key)).toBe(true);
+    }
+  });
+
+  test("开关、失效、外观三类互不重叠", () => {
+    const seen = new Set<string>();
+    for (const key of [
+      ...SETTINGS_TOGGLING_TRANSLATION,
+      ...SETTINGS_INVALIDATING_TRANSLATIONS,
+      ...SETTINGS_CHANGING_APPEARANCE,
+    ]) {
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+    }
+  });
+
+  test("模型、endpoint 与提示词都会让翻译缓存失效", () => {
+    expect(SETTINGS_INVALIDATING_TRANSLATIONS).toEqual([
+      "vstranslate.ollamaModel",
+      "vstranslate.ollamaEndpoint",
+      "vstranslate.translationPrompt",
+    ]);
   });
 });

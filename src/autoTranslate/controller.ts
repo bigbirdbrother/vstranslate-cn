@@ -7,16 +7,13 @@
  */
 
 import { OllamaConnectionError } from "../ollamaErrors";
+import { isSameAsSource } from "../translationParser";
 import type { LineTranslation } from "../translationParser";
 import {
   CHUNK_SIZE,
   EDIT_DEBOUNCE_MS,
-  SETTING_AUTO_TRANSLATE,
-  SETTING_OLLAMA_ENDPOINT,
-  SETTING_OLLAMA_MODEL,
-  SETTING_OVERLAY_ANCHOR,
-  SETTING_OVERLAY_COLOR,
-  SETTING_TRANSLATION_PROMPT,
+  SETTINGS_INVALIDATING_TRANSLATIONS,
+  SETTINGS_TOGGLING_TRANSLATION,
 } from "./constants";
 import type {
   AutoTranslateDisposable,
@@ -73,8 +70,8 @@ function errorMessage(err: unknown): string {
 }
 
 /**
- * Translates a document automatically and shows the result as auto-channel
- * inline overlays.
+ * Translates a document automatically and shows the result as the inline
+ * overlays of the automatic translation.
  *
  * The lines are translated in chunks of CHUNK_SIZE entries, dispatched from
  * top to bottom. Every line waiting for its translation shows a 翻译中占位
@@ -207,7 +204,14 @@ export class AutoTranslateController {
       this.ports.log(`自动翻译失败（提取待翻译行 ${doc.uri}）：${errorMessage(err)}`);
       return;
     }
-    if (lines.length === 0) { return; }
+    if (lines.length === 0) {
+      // 没有待译行：仍然重建该文档的浮层状态并重渲染，把上一次的浮层与
+      // 「翻译中占位」清掉 —— 否则注释被删光后旧译文会一直挂在编辑器上。
+      this.overlayStates.set(doc.uri, new Map());
+      this.documents.set(doc.uri, doc);
+      this.render(doc);
+      return;
+    }
 
     // The queue is dispatched from top to bottom.
     const ordered = [...lines].sort((a, b) => a.line - b.line);
@@ -219,7 +223,7 @@ export class AutoTranslateController {
     const state = new Map<number, AutoTranslateOverlay>();
     const pending: AutoTranslateLine[] = [];
     for (const line of ordered) {
-      const cached = this.cache.get(doc.uri, line.line, line.text);
+      const cached = this.cache.get({ uri: doc.uri, line: line.line, content: line.text });
       if (cached !== undefined) {
         state.set(line.line, {
           line: line.line,
@@ -367,6 +371,18 @@ export class AutoTranslateController {
   }
 
   /**
+   * Refreshes the placeholder texts of the already rendered overlays.
+   *
+   * The localized placeholder texts arrive asynchronously (they come from the
+   * model itself, see ADR 0001). The caller calls this once they are in, so
+   * the placeholders that are already on screen switch to the target
+   * language without retranslating anything.
+   */
+  refreshOverlayTexts(): void {
+    this.rerenderOverlays();
+  }
+
+  /**
    * Starts a new run for a document: the previous run of that document stops
    * dispatching new chunks immediately.
    */
@@ -476,7 +492,7 @@ export class AutoTranslateController {
       translated.add(translation.line);
 
       // A translation identical to the source adds nothing to the line.
-      if (translation.text.toLowerCase() === original.toLowerCase()) {
+      if (isSameAsSource(translation.text, original)) {
         state.delete(translation.line);
         // 无需翻译的行不进翻译缓存。
         continue;
@@ -484,7 +500,10 @@ export class AutoTranslateController {
 
       // 译文写回翻译缓存：下次遇到同样的内容直接复用。
       // 键用的是派发时的内容，内容变了的行之后不会误命中。
-      this.cache.set(doc.uri, translation.line, original, translation.text);
+      this.cache.set(
+        { uri: doc.uri, line: translation.line, content: original },
+        translation.text
+      );
 
       // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
       if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {
@@ -632,8 +651,9 @@ export class AutoTranslateController {
    * - `autoTranslate` off: the auto overlays are cleared right away and the
    *   queues are cancelled.
    * - `autoTranslate` on: the active document is translated once.
-   * - `overlayAnchor` / `overlayColor`: the existing overlays are re-rendered
-   *   with the new look, no request is sent.
+   * - `overlayAnchor` / `overlayColor`: nothing to do here — the appearance
+   *   of the inline overlays is the OverlayManager's business, it re-renders
+   *   them itself. No request is sent either way.
    * - `ollamaModel` / `ollamaEndpoint` / `translationPrompt`: the translation
    *   cache is invalidated, the old translations no longer apply.
    */
@@ -641,27 +661,24 @@ export class AutoTranslateController {
     const keys = new Set(changedKeys);
     const settings = this.ports.getSettings();
 
-    if (keys.has(SETTING_AUTO_TRANSLATE) && !settings.enabled) {
-      // 关闭自动翻译：立即清除自动浮层并取消队列。
+    if (
+      SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) &&
+      !settings.enabled
+    ) {
+      // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列。
       this.cancelAllRuns();
       this.clearAllOverlays();
     }
 
-    if (keys.has(SETTING_OVERLAY_ANCHOR) || keys.has(SETTING_OVERLAY_COLOR)) {
-      // 锚点或颜色变了：用已有的浮层状态重新渲染，不重新请求。
-      this.rerenderOverlays();
-    }
-
-    if (
-      keys.has(SETTING_OLLAMA_MODEL) ||
-      keys.has(SETTING_OLLAMA_ENDPOINT) ||
-      keys.has(SETTING_TRANSLATION_PROMPT)
-    ) {
+    if (SETTINGS_INVALIDATING_TRANSLATIONS.some((key) => keys.has(key))) {
       // 翻译条件变了：翻译缓存整体失效。
       this.cache.clear();
+      // 已渲染的译文是按旧配置翻译的，对新配置已经过时 —— 撤掉它们。
+      // 不为此自动发起新请求：用户下一次编辑或切换标签页时自然会重译。
+      this.clearRenderedOverlays();
     }
 
-    if (keys.has(SETTING_AUTO_TRANSLATE) && settings.enabled) {
+    if (SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) && settings.enabled) {
       // 打开自动翻译：对当前活动文档跑一次自动翻译。
       const doc = this.events.getActiveDocument();
       if (doc) {
@@ -679,6 +696,19 @@ export class AutoTranslateController {
     this.documents.clear();
   }
 
+  /**
+   * Removes the rendered translations without forgetting the documents.
+   *
+   * Used when the translation conditions changed: the rendered translations
+   * belong to the old configuration and must not stay on screen.
+   */
+  private clearRenderedOverlays(): void {
+    for (const [uri, doc] of [...this.documents]) {
+      this.ports.clearOverlays(doc);
+      this.overlayStates.delete(uri);
+    }
+  }
+
   /** Renders the existing overlay states again (new look, no new request). */
   private rerenderOverlays(): void {
     for (const doc of this.documents.values()) {
@@ -689,7 +719,26 @@ export class AutoTranslateController {
   /** Renders the whole overlay set of a document (replace-all semantics). */
   private render(doc: AutoTranslateDocument): void {
     const state = this.overlayStates.get(doc.uri);
-    const overlays = [...(state?.values() ?? [])].sort((a, b) => a.line - b.line);
+    const overlays = [...(state?.values() ?? [])]
+      .sort((a, b) => a.line - b.line)
+      .map((overlay) => this.withCurrentPlaceholderText(overlay));
     this.ports.renderOverlays(doc, overlays);
+  }
+
+  /**
+   * Replaces the placeholder text of an overlay with the current one.
+   *
+   * The placeholder texts are localized by the model itself and arrive
+   * asynchronously (ADR 0001), so they are resolved when the overlay is
+   * rendered — never frozen at the start of the translation.
+   */
+  private withCurrentPlaceholderText(overlay: AutoTranslateOverlay): AutoTranslateOverlay {
+    if (overlay.kind === "translating") {
+      return { ...overlay, text: this.ports.getSettings().translatingText };
+    }
+    if (overlay.kind === "error") {
+      return { ...overlay, text: this.ports.getSettings().failedText };
+    }
+    return overlay;
   }
 }

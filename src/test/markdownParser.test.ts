@@ -143,6 +143,28 @@ describe("extractMarkdownBodyLines — 围栏代码块", () => {
       { line: 2, text: "正文" },
     ]);
   });
+
+  test("围栏的结束标记必须与开始标记同字符且不更短", () => {
+    // 开始标记是 4 个反引号，结束标记只有 3 个 —— 不结束围栏。
+    const lines = extractMarkdownBodyLines([
+      "````",
+      "```",
+      "正文",
+      "````",
+      "更多正文",
+    ]);
+    expect(lines).toEqual([{ line: 4, text: "更多正文" }]);
+  });
+
+  test("更长的同字符标记可以结束围栏", () => {
+    const lines = extractMarkdownBodyLines([
+      "```",
+      "代码",
+      "````",
+      "更多正文",
+    ]);
+    expect(lines).toEqual([{ line: 3, text: "更多正文" }]);
+  });
 });
 
 describe("extractMarkdownBodyLines — 其余行原样输出", () => {

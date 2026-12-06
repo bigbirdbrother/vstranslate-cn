@@ -3,6 +3,16 @@ export interface LineTranslation {
   text: string;
 }
 
+/**
+ * Whether a translation says the same as its source (case-insensitive).
+ *
+ * Such a line adds nothing to the reader, so it is skipped — the shared
+ * rule for the automatic translation and the manual translation.
+ */
+export function isSameAsSource(translated: string, source: string): boolean {
+  return translated.toLowerCase() === source.toLowerCase();
+}
+
 // Quote pairs some models wrap their answer (or single lines) in.
 const QUOTE_PAIRS: [string, string][] = [
   ['"', '"'],

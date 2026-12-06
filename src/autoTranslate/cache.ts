@@ -10,7 +10,7 @@
  * 本模块不得 import vscode —— 它被控制器与测试共用。
  */
 
-import type { TranslationCache } from "./ports";
+import type { TranslationCache, TranslationCacheKey } from "./ports";
 
 /**
  * 逐行内容的哈希（FNV-1a 32 位）。
@@ -28,8 +28,8 @@ export function hashLineContent(content: string): string {
 }
 
 /** 缓存键：文件 URI + 行号 + 该行内容的哈希。 */
-export function translationCacheKey(uri: string, line: number, content: string): string {
-  return `${uri}\n${line}\n${hashLineContent(content)}`;
+export function translationCacheKey(key: TranslationCacheKey): string {
+  return `${key.uri}\n${key.line}\n${hashLineContent(key.content)}`;
 }
 
 /**
@@ -42,13 +42,13 @@ export class InMemoryTranslationCache implements TranslationCache {
   private readonly entries = new Map<string, string>();
 
   /** 取回某一行在当前内容下的译文；未命中时是 undefined。 */
-  get(uri: string, line: number, content: string): string | undefined {
-    return this.entries.get(translationCacheKey(uri, line, content));
+  get(key: TranslationCacheKey): string | undefined {
+    return this.entries.get(translationCacheKey(key));
   }
 
   /** 记下某一行在当前内容下的译文。 */
-  set(uri: string, line: number, content: string, translation: string): void {
-    this.entries.set(translationCacheKey(uri, line, content), translation);
+  set(key: TranslationCacheKey, translation: string): void {
+    this.entries.set(translationCacheKey(key), translation);
   }
 
   /** 整体失效：模型、endpoint 或提示词变了时调用。 */

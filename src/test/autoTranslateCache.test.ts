@@ -4,6 +4,7 @@ import type {
   AutoTranslatePorts,
   LineExtractor,
   TranslationCache,
+  TranslationCacheKey,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -19,9 +20,6 @@ const DEFAULT_SETTINGS: AutoTranslateSettings = {
   enabled: true,
   concurrency: 1,
   requestIntervalMs: 0,
-  anchor: "lineEnd",
-  color: "#4EC9B0",
-  errorColor: "#F14C4C",
   translatingText: "翻译中",
   failedText: "翻译失败",
 };
@@ -86,13 +84,13 @@ class FakeCache implements TranslationCache {
     this.entries.set(FakeCache.key(uri, line, content), translation);
   }
 
-  get(uri: string, line: number, content: string): string | undefined {
-    return this.entries.get(FakeCache.key(uri, line, content));
+  get(key: TranslationCacheKey): string | undefined {
+    return this.entries.get(FakeCache.key(key.uri, key.line, key.content));
   }
 
-  set(uri: string, line: number, content: string, translation: string): void {
-    this.entries.set(FakeCache.key(uri, line, content), translation);
-    this.sets.push({ uri, line, content, translation });
+  set(key: TranslationCacheKey, translation: string): void {
+    this.entries.set(FakeCache.key(key.uri, key.line, key.content), translation);
+    this.sets.push({ uri: key.uri, line: key.line, content: key.content, translation });
   }
 
   clear(): void {
@@ -228,7 +226,7 @@ describe("自动翻译 — 翻译缓存", () => {
       { uri: "file:///workspace/a.ts", line: 0, content: "注释0", translation: "译文0" },
       { uri: "file:///workspace/a.ts", line: 1, content: "注释1", translation: "译文1" },
     ]);
-    expect(cache.get("file:///workspace/a.ts", 0, "注释0")).toBe("译文0");
+    expect(cache.get({ uri: "file:///workspace/a.ts", line: 0, content: "注释0" })).toBe("译文0");
   });
 
   test("译文与原文相同时不写回翻译缓存", async () => {

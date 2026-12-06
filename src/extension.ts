@@ -7,6 +7,7 @@ import {
   requestUiLabels,
 } from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
+import { isSameAsSource } from "./translationParser";
 import {
   CommentLine,
   extractCommentLines,
@@ -19,7 +20,16 @@ import { InMemoryTranslationCache } from "./autoTranslate/cache";
 import { createAutoExtractor } from "./autoTranslate/autoExtractor";
 import { computeChangedLines } from "./autoTranslate/changeLines";
 import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
-import { AUTO_TRANSLATE_SETTING_KEYS } from "./autoTranslate/constants";
+import {
+  AUTO_TRANSLATE_SETTING_KEYS,
+  CONFIG_SECTION,
+  SETTING_AUTO_TRANSLATE,
+  SETTING_AUTO_TRANSLATE_CONCURRENCY,
+  SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL,
+  SETTING_OLLAMA_ENDPOINT,
+  SETTING_OLLAMA_MODEL,
+  settingName,
+} from "./autoTranslate/constants";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -76,7 +86,7 @@ async function getTranslations(
       const originalByLine = new Map(lines.map((l) => [l.line, l.text]));
       const raw = await translateWithOllama(lines);
       translations = raw.filter(
-        (t) => t.text.toLowerCase() !== (originalByLine.get(t.line) ?? "").toLowerCase()
+        (t) => !isSameAsSource(t.text, originalByLine.get(t.line) ?? "")
       );
     }
   );
@@ -126,7 +136,7 @@ async function getStringTranslations(
       const entryById = new Map(entries.map((e) => [e.id, e]));
       for (const t of raw) {
         const entry = entryById.get(t.line);
-        if (entry && t.text.toLowerCase() !== entry.info.text.toLowerCase()) {
+        if (entry && !isSameAsSource(t.text, entry.info.text)) {
           translated.set(t.line, t.text);
         }
       }
@@ -271,7 +281,7 @@ function warnIfUnrecognized(doc: vscode.TextDocument): void {
 }
 
 // ---------------------------------------------------------------------------
-// 自动翻译的接线（自动通道行内浮层）
+// 自动翻译的接线（自动翻译的行内浮层）
 // ---------------------------------------------------------------------------
 
 // Builds the live view of a document the auto-translation controller works on:
@@ -307,23 +317,21 @@ const placeholderTexts = new PlaceholderTextProvider(
 
 // Reads the settings snapshot the auto-translation controller needs.
 function readAutoTranslateSettings(): AutoTranslateSettings {
-  const config = vscode.workspace.getConfiguration("vstranslate");
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const ollama = getOllamaConfig();
   // 占位文案来自本地化缓存；本地化还没回来时是写死的中文。
   const texts = placeholderTexts.texts(ollama.endpoint, ollama.model);
   return {
-    enabled: config.get<boolean>("autoTranslate", false),
+    enabled: config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false),
     // 并发数至少为 1，请求间隔不小于 0。
-    concurrency: Math.max(1, Math.trunc(config.get<number>("autoTranslateConcurrency", 1)) || 1),
+    concurrency: Math.max(
+      1,
+      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_CONCURRENCY), 1)) || 1
+    ),
     requestIntervalMs: Math.max(
       0,
-      Math.trunc(config.get<number>("autoTranslateRequestInterval", 0)) || 0
+      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL), 0)) || 0
     ),
-    anchor: config.get<string>("overlayAnchor", "lineEnd") === "lineStart"
-      ? "lineStart"
-      : "lineEnd",
-    color: config.get<string>("overlayColor", "#4EC9B0"),
-    errorColor: "#F14C4C",
     translatingText: texts.translatingText,
     failedText: texts.failedText,
   };
@@ -331,12 +339,17 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
 
 // Prefetches the localized placeholder texts — only when the automatic
 // translation is switched on (ADR 0001).
-function prefetchPlaceholderTexts(): void {
-  const config = vscode.workspace.getConfiguration("vstranslate");
-  if (!config.get<boolean>("autoTranslate", false)) { return; }
+//
+// `onReady` is called once the texts are in, so the placeholders that are
+// already on screen switch to the target language.
+function prefetchPlaceholderTexts(onReady?: () => void): void {
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+  if (!config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false)) { return; }
 
   const ollama = getOllamaConfig();
-  void placeholderTexts.prefetch(ollama.endpoint, ollama.model);
+  void placeholderTexts.prefetch(ollama.endpoint, ollama.model).then(() => {
+    onReady?.();
+  });
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -796,7 +809,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const currentModel = vscode.workspace.getConfiguration("vstranslate").get<string>("ollamaModel", "");
+      const currentModel = vscode.workspace
+        .getConfiguration(CONFIG_SECTION)
+        .get<string>(settingName(SETTING_OLLAMA_MODEL), "");
       const items = models!.map((name) => ({
         label: name,
         description: name === currentModel ? "current" : undefined,
@@ -805,7 +820,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const pick = await vscode.window.showQuickPick(items, { placeHolder: "Select an Ollama model" });
       if (!pick) { return; }
 
-      await vscode.workspace.getConfiguration("vstranslate").update("ollamaModel", pick.label, vscode.ConfigurationTarget.Global);
+      await vscode.workspace
+        .getConfiguration(CONFIG_SECTION)
+        .update(settingName(SETTING_OLLAMA_MODEL), pick.label, vscode.ConfigurationTarget.Global);
       vscode.window.showInformationMessage(`VSTranslate: Model set to "${pick.label}".`);
     }
   );
@@ -859,7 +876,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const origByLine = new Map(lines.map((l) => [l.line, l.text]));
             const raw = await translateWithOllama(lines);
             translations = raw.filter(
-              (t) => t.text.toLowerCase() !== (origByLine.get(t.line) ?? "").toLowerCase()
+              (t) => !isSameAsSource(t.text, origByLine.get(t.line) ?? "")
             );
           }
         );
@@ -903,7 +920,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   // -------------------------------------------------------------------------
-  // 自动翻译：文件成为活动编辑器时自动翻译整文件注释，以行内浮层显示
+  // 自动翻译的接线（自动翻译的行内浮层）
   // -------------------------------------------------------------------------
 
   const autoPorts: AutoTranslatePorts = {
@@ -945,6 +962,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const changedLines = computeChangedLines(
           event.contentChanges.map((change) => ({
             startLine: change.range.start.line,
+            endLine: change.range.end.line,
             text: change.text,
           }))
         );
@@ -975,18 +993,19 @@ export function activate(context: vscode.ExtensionContext): void {
   autoTranslateController.start();
 
   // 占位文案本地化（ADR 0001）：自动翻译开启时预取一次本地化文案。
-  prefetchPlaceholderTexts();
+  // 文案到达后刷新已渲染的占位 —— 不用重新翻译。
+  prefetchPlaceholderTexts(() => { autoTranslateController.refreshOverlayTexts(); });
 
   // 模型或 endpoint 变更时清空文案缓存并重新预取；
   // 自动翻译被重新开启时也会在这里预取一次。
   const placeholderConfigListener = vscode.workspace.onDidChangeConfiguration((event) => {
     if (
-      event.affectsConfiguration("vstranslate.ollamaModel") ||
-      event.affectsConfiguration("vstranslate.ollamaEndpoint")
+      event.affectsConfiguration(SETTING_OLLAMA_MODEL) ||
+      event.affectsConfiguration(SETTING_OLLAMA_ENDPOINT)
     ) {
       placeholderTexts.invalidate();
     }
-    prefetchPlaceholderTexts();
+    prefetchPlaceholderTexts(() => { autoTranslateController.refreshOverlayTexts(); });
   });
 
   context.subscriptions.push(

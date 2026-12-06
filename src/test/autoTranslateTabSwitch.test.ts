@@ -4,6 +4,7 @@ import type {
   AutoTranslatePorts,
   LineExtractor,
   TranslationCache,
+  TranslationCacheKey,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -19,9 +20,6 @@ const DEFAULT_SETTINGS: AutoTranslateSettings = {
   enabled: true,
   concurrency: 1,
   requestIntervalMs: 0,
-  anchor: "lineEnd",
-  color: "#4EC9B0",
-  errorColor: "#F14C4C",
   translatingText: "翻译中",
   failedText: "翻译失败",
 };
@@ -94,12 +92,12 @@ class FakeCache implements TranslationCache {
     return `${uri}\n${line}\n${content}`;
   }
 
-  get(uri: string, line: number, content: string): string | undefined {
-    return this.entries.get(FakeCache.key(uri, line, content));
+  get(key: TranslationCacheKey): string | undefined {
+    return this.entries.get(FakeCache.key(key.uri, key.line, key.content));
   }
 
-  set(uri: string, line: number, content: string, translation: string): void {
-    this.entries.set(FakeCache.key(uri, line, content), translation);
+  set(key: TranslationCacheKey, translation: string): void {
+    this.entries.set(FakeCache.key(key.uri, key.line, key.content), translation);
   }
 
   clear(): void {
@@ -234,8 +232,8 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     await flush();
 
     // 结果写进了翻译缓存。
-    expect(cache.get(DOC_A, 0, "A注释0")).toBe("译文0");
-    expect(cache.get(DOC_A, 29, "A注释29")).toBe("译文29");
+    expect(cache.get({ uri: DOC_A, line: 0, content: "A注释0" })).toBe("译文0");
+    expect(cache.get({ uri: DOC_A, line: 29, content: "A注释29" })).toBe("译文29");
 
     // 在途块跑完后也不为 A 派发新块。
     expect(callsOf(world, "A")).toHaveLength(1);

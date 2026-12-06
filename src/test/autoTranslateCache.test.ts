@@ -122,6 +122,8 @@ class FakeEvents {
     return { dispose: () => { this.settingsHandler = undefined; } };
   };
 
+  onDidCloseDocument = (): { dispose(): void } => ({ dispose: () => { /* 后续票处理文档关闭 */ } });
+
   asSource(): AutoTranslateEventSource {
     return this;
   }

@@ -3,7 +3,12 @@
  *
  * This module must not import vscode — the controller depends on it and has
  * to stay unit-testable without a vscode mock.
+ *
+ * The configuration section itself lives in `src/config.ts`; the keys below
+ * are derived from it.
  */
+
+import { settingKey } from "../config";
 
 /** Number of line entries translated in one request (one chunk). */
 export const CHUNK_SIZE = 30;
@@ -11,35 +16,22 @@ export const CHUNK_SIZE = 30;
 /** Delay after the last edit before the document is translated again. */
 export const EDIT_DEBOUNCE_MS = 1500;
 
-/** 配置节名。 */
-export const CONFIG_SECTION = "vstranslate";
-
-/**
- * 配置项的相对名 —— 配合 `getConfiguration(CONFIG_SECTION)` 读取。
- *
- * 完整键（`vstranslate.xxx`）用于 `affectsConfiguration`，相对名（`xxx`）
- * 用于 `get` / `update`；两者由同一处推导，避免各写各的字面量。
- */
-export function settingName(fullKey: string): string {
-  return fullKey.slice(CONFIG_SECTION.length + 1);
-}
-
 /** 配置键：自动翻译开关。 */
-export const SETTING_AUTO_TRANSLATE = "vstranslate.autoTranslate";
+export const SETTING_AUTO_TRANSLATE = settingKey("autoTranslate");
 /** 配置键：行内浮层的锚点。 */
-export const SETTING_OVERLAY_ANCHOR = "vstranslate.overlayAnchor";
+export const SETTING_OVERLAY_ANCHOR = settingKey("overlayAnchor");
 /** 配置键：行内浮层的颜色。 */
-export const SETTING_OVERLAY_COLOR = "vstranslate.overlayColor";
+export const SETTING_OVERLAY_COLOR = settingKey("overlayColor");
 /** 配置键：Ollama 模型。 */
-export const SETTING_OLLAMA_MODEL = "vstranslate.ollamaModel";
+export const SETTING_OLLAMA_MODEL = settingKey("ollamaModel");
 /** 配置键：Ollama endpoint。 */
-export const SETTING_OLLAMA_ENDPOINT = "vstranslate.ollamaEndpoint";
+export const SETTING_OLLAMA_ENDPOINT = settingKey("ollamaEndpoint");
 /** 配置键：翻译提示词。 */
-export const SETTING_TRANSLATION_PROMPT = "vstranslate.translationPrompt";
+export const SETTING_TRANSLATION_PROMPT = settingKey("translationPrompt");
 /** 配置键：自动翻译的并发数。 */
-export const SETTING_AUTO_TRANSLATE_CONCURRENCY = "vstranslate.autoTranslateConcurrency";
+export const SETTING_AUTO_TRANSLATE_CONCURRENCY = settingKey("autoTranslateConcurrency");
 /** 配置键：自动翻译的请求间隔。 */
-export const SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL = "vstranslate.autoTranslateRequestInterval";
+export const SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL = settingKey("autoTranslateRequestInterval");
 
 /**
  * 自动翻译关心的配置键 —— 接线层用它逐项判断哪些配置变了，

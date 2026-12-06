@@ -172,6 +172,8 @@ class FakeEvents {
 
   onDidChangeSettings = (): { dispose(): void } => ({ dispose: () => { /* 本票不涉及 */ } });
 
+  onDidCloseDocument = (): { dispose(): void } => ({ dispose: () => { /* 本票不涉及 */ } });
+
   asSource(): AutoTranslateEventSource {
     return this;
   }

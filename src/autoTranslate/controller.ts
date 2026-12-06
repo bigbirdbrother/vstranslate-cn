@@ -104,6 +104,11 @@ export class AutoTranslateController {
    */
   private readonly runTokens = new Map<string, number>();
   /**
+   * 每个文档还没派发出去的行：运行被取消时，这些行的占位会被撤掉 ——
+   * 没有译文会替换它们，占位不能一直悬着。
+   */
+  private readonly undispatchedLines = new Map<string, Set<number>>();
+  /**
    * 每个文档当前运行的「取消信号」：取消时 resolve，唤醒正在等待并发槽位
    * 或请求间隔的队列，让它立刻停止派发。
    */
@@ -117,7 +122,11 @@ export class AutoTranslateController {
   private readonly debounceTimers = new Map<string, unknown>();
   /** 当前活动文档的 URI —— 切换标签页时用它取消上一个文件的队列。 */
   private activeUri: string | undefined;
-
+  /**
+   * 已经关闭的文档：控制器不再为它保留任何东西。
+   * 同一个文件重新打开时（活动文档变化 / 编辑事件）会重新被记起。
+   */
+  private readonly closedUris = new Set<string>();
   constructor(
     private readonly ports: AutoTranslatePorts,
     private readonly events: AutoTranslateEventSource,
@@ -130,9 +139,15 @@ export class AutoTranslateController {
   start(): void {
     const subscription = this.events.onDidChangeActiveDocument((doc) => {
       const nextUri = doc?.uri;
+      if (nextUri !== undefined) {
+        // 文档重新打开了（同一个文件再次成为活动文档）：不再是「已关闭」。
+        this.closedUris.delete(nextUri);
+      }
       if (this.activeUri !== undefined && this.activeUri !== nextUri) {
-        // 切换标签页：取消上一个文件未派发的块（已在途的请求让它跑完）。
+        // 切换标签页：取消上一个文件未派发的块（已在途的请求让它跑完），
+        // 并撤掉那些不会再有译文的行的占位。
         this.cancelRun(this.activeUri);
+        this.withdrawUndispatchedPlaceholders(this.activeUri);
       }
       this.activeUri = nextUri;
       this.schedule(doc);
@@ -153,6 +168,13 @@ export class AutoTranslateController {
     });
     if (documentSubscription) {
       this.disposables.push(documentSubscription);
+    }
+
+    const closeSubscription = this.events.onDidCloseDocument((uri) => {
+      this.handleDocumentClosed(uri);
+    });
+    if (closeSubscription) {
+      this.disposables.push(closeSubscription);
     }
 
     const current = this.events.getActiveDocument();
@@ -192,6 +214,8 @@ export class AutoTranslateController {
     const settings = this.ports.getSettings();
     if (!settings.enabled) { return; }
     if (!isEligibleDocument(doc)) { return; }
+    // 文档已经关闭：不再为它翻译。
+    if (this.closedUris.has(doc.uri)) { return; }
 
     // 本次运行的新代号：同一个文档的旧运行立即失效（不再派发新块）。
     const token = this.beginRun(doc.uri);
@@ -204,6 +228,8 @@ export class AutoTranslateController {
       this.ports.log(`自动翻译失败（提取待翻译行 ${doc.uri}）：${errorMessage(err)}`);
       return;
     }
+    // 提取期间文档被关掉了：不再为它翻译，也不把它记回来。
+    if (this.closedUris.has(doc.uri)) { return; }
     if (lines.length === 0) {
       // 没有待译行：仍然重建该文档的浮层状态并重渲染，把上一次的浮层与
       // 「翻译中占位」清掉 —— 否则注释被删光后旧译文会一直挂在编辑器上。
@@ -245,9 +271,21 @@ export class AutoTranslateController {
 
     // 全部命中缓存时没有要派发的块：不会发任何请求。
     const chunks = chunkLines(pending);
+    // 还没派发出去的行：运行被取消时撤掉它们的占位（不会有译文来替换）。
+    const undispatched = new Set(pending.map((line) => line.line));
+    this.undispatchedLines.set(doc.uri, undispatched);
     if (chunks.length === 0) { return; }
 
-    await this.runQueue(doc, chunks, state, settings, token, cancelled, contentSnapshot);
+    await this.runQueue(
+      doc,
+      chunks,
+      state,
+      settings,
+      token,
+      cancelled,
+      contentSnapshot,
+      undispatched
+    );
   }
 
   /**
@@ -266,7 +304,9 @@ export class AutoTranslateController {
     settings: AutoTranslateSettings,
     token: number,
     cancelled: Promise<void>,
-    contentSnapshot: Map<number, string>
+    contentSnapshot: Map<number, string>,
+    /** 本次运行还没派发出去的行 —— 派发一块就移走一块。 */
+    undispatched: Set<number>
   ): Promise<void> {
     const concurrency = Math.max(1, Math.trunc(settings.concurrency) || 1);
     const intervalMs = Math.max(0, settings.requestIntervalMs);
@@ -310,6 +350,10 @@ export class AutoTranslateController {
 
     /** Dispatches one chunk into a free concurrency slot. */
     const dispatch = (chunk: LineChunk): void => {
+      // 这一块已经派发出去：它的行不再是「未派发行」。
+      for (const line of chunk.lines) {
+        undispatched.delete(line.line);
+      }
       const task = this.translateChunk(chunk)
         .then((outcome) => { handleOutcome(chunk, outcome); })
         .catch((err) => {
@@ -410,6 +454,37 @@ export class AutoTranslateController {
     for (const uri of [...this.runTokens.keys()]) {
       this.cancelRun(uri);
     }
+  }
+
+  /**
+   * 撤掉某个文件还没派发出去的行上的「翻译中占位」。
+   *
+   * 运行被取消后，这些行不会再有译文 —— 占位不能一直悬着，
+   * 否则用户看到的就是「永远翻译中」。已经在途的块不受影响：
+   * 它们回来时照常替换自己的占位。
+   */
+  private withdrawUndispatchedPlaceholders(uri: string): void {
+    const undispatched = this.undispatchedLines.get(uri);
+    if (!undispatched) { return; }
+    const lines = [...undispatched];
+    undispatched.clear();
+    if (lines.length === 0) { return; }
+
+    const state = this.overlayStates.get(uri);
+    if (!state) { return; }
+    let changed = false;
+    for (const line of lines) {
+      const overlay = state.get(line);
+      if (overlay?.kind === "translating") {
+        state.delete(line);
+        changed = true;
+      }
+    }
+    if (!changed) { return; }
+
+    const doc = this.documents.get(uri);
+    if (!doc) { return; }
+    this.render(doc);
   }
 
   /** Whether the run with this token is still the current one of the document. */
@@ -598,6 +673,9 @@ export class AutoTranslateController {
     doc: AutoTranslateDocument,
     changedLines: readonly number[]
   ): void {
+    // 文档重新打开了（能编辑就说明它没关着）。
+    this.closedUris.delete(doc.uri);
+
     const settings = this.ports.getSettings();
     if (!settings.enabled) { return; }
     if (!isEligibleDocument(doc)) { return; }
@@ -646,6 +724,37 @@ export class AutoTranslateController {
   }
 
   /**
+   * Reacts to a document being closed.
+   *
+   * The controller drops everything it holds for that document: the document
+   * view, the inline overlays' state and the not-yet-dispatched lines. A
+   * pending debounced retranslation is dropped as well — otherwise it would
+   * pull the closed document back in.
+   *
+   * The inline overlays themselves are cleared by the overlay manager, which
+   * keeps its own state for the same document — each side cleans up its own.
+   */
+  private handleDocumentClosed(uri: string): void {
+    // 记住它：重新打开之前不再为它翻译。
+    this.closedUris.add(uri);
+
+    // 挂起的防抖重译作废。
+    const timer = this.debounceTimers.get(uri);
+    if (timer !== undefined) {
+      this.ports.clearTimeout(timer);
+      this.debounceTimers.delete(uri);
+    }
+
+    // 取消该文件正在进行的运行。
+    this.cancelRun(uri);
+
+    // 清掉控制器为它保留的一切。
+    this.documents.delete(uri);
+    this.overlayStates.delete(uri);
+    this.undispatchedLines.delete(uri);
+  }
+
+  /**
    * Reacts to a configuration change.
    *
    * - `autoTranslate` off: the auto overlays are cleared right away and the
@@ -667,7 +776,7 @@ export class AutoTranslateController {
     ) {
       // 关闭自动翻译：立即清除自动翻译的行内浮层并取消队列。
       this.cancelAllRuns();
-      this.clearAllOverlays();
+      this.clearOverlays({ forgetDocuments: true });
     }
 
     if (SETTINGS_INVALIDATING_TRANSLATIONS.some((key) => keys.has(key))) {
@@ -675,7 +784,7 @@ export class AutoTranslateController {
       this.cache.clear();
       // 已渲染的译文是按旧配置翻译的，对新配置已经过时 —— 撤掉它们。
       // 不为此自动发起新请求：用户下一次编辑或切换标签页时自然会重译。
-      this.clearRenderedOverlays();
+      this.clearOverlays({ forgetDocuments: false });
     }
 
     if (SETTINGS_TOGGLING_TRANSLATION.some((key) => keys.has(key)) && settings.enabled) {
@@ -687,25 +796,21 @@ export class AutoTranslateController {
     }
   }
 
-  /** Clears the auto overlays of every document that has overlays. */
-  private clearAllOverlays(): void {
-    for (const [uri, doc] of [...this.documents]) {
-      this.ports.clearOverlays(doc);
-      this.overlayStates.delete(uri);
-    }
-    this.documents.clear();
-  }
-
   /**
-   * Removes the rendered translations without forgetting the documents.
+   * 清掉已渲染的行内浮层。
    *
-   * Used when the translation conditions changed: the rendered translations
-   * belong to the old configuration and must not stay on screen.
+   * `forgetDocuments` 为真时连文档视图一起忘掉（关闭自动翻译时），
+   * 否则只撤掉浮层、文档还在（翻译条件变了时：旧译文对新配置已经过时，
+   * 但文档本身仍然开着）。
    */
-  private clearRenderedOverlays(): void {
+  private clearOverlays(options: { forgetDocuments: boolean }): void {
     for (const [uri, doc] of [...this.documents]) {
       this.ports.clearOverlays(doc);
       this.overlayStates.delete(uri);
+      this.undispatchedLines.delete(uri);
+    }
+    if (options.forgetDocuments) {
+      this.documents.clear();
     }
   }
 

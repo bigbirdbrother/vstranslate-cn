@@ -2,12 +2,12 @@ import * as vscode from "vscode";
 import type { LineTranslation } from "./translationParser";
 import type { AutoTranslateOverlay } from "./autoTranslate/types";
 import {
-  CONFIG_SECTION,
+  SETTINGS_CHANGING_APPEARANCE,
   SETTING_AUTO_TRANSLATE,
   SETTING_OVERLAY_ANCHOR,
   SETTING_OVERLAY_COLOR,
-  settingName,
 } from "./autoTranslate/constants";
+import { CONFIG_SECTION, settingName } from "./config";
 
 /** Inline overlay text longer than this is truncated with an ellipsis. */
 const MAX_INLINE_LENGTH = 120;
@@ -22,7 +22,7 @@ const ERROR_COLOR = "#F14C4C";
 const SHOW_LOGS_COMMAND = "command:vstranslate.showLogs";
 
 /** State of the automatic translation's inline overlays in one editor. */
-interface AutoChannelState {
+interface AutoOverlayState {
   editor: vscode.TextEditor;
   overlays: AutoTranslateOverlay[];
 }
@@ -50,7 +50,7 @@ export class OverlayManager {
   /** Source lines carrying a manual overlay, per editor. */
   private manualLines = new Map<string, Set<number>>();
   /** The automatic translation's inline overlays, per editor — kept here so a manual clear can restore them. */
-  private autoStates = new Map<string, AutoChannelState>();
+  private autoStates = new Map<string, AutoOverlayState>();
   /** Fallback identity for editors without a document URI. */
   private fallbackIds = new WeakMap<vscode.TextEditor, string>();
   private fallbackCounter = 0;
@@ -61,14 +61,14 @@ export class OverlayManager {
 
     // Rebuild decoration types when settings change (e.g. color update)
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration(SETTING_OVERLAY_COLOR) ||
-          e.affectsConfiguration(SETTING_OVERLAY_ANCHOR)) {
+      // 只影响行内浮层外观的配置（锚点、颜色）变了：重建 decoration type 并重绘。
+      if (SETTINGS_CHANGING_APPEARANCE.some((key) => e.affectsConfiguration(key))) {
         this.manualDecorationType.dispose();
         this.manualDecorationType = this.createDecorationType();
         this.autoDecorationType.dispose();
         this.autoDecorationType = this.createDecorationType();
         this.clear();
-        this.renderAllAutoChannels();
+        this.renderAllAutoOverlays();
       }
 
       // Switching the automatic translation off removes its inline overlays
@@ -135,7 +135,7 @@ export class OverlayManager {
 
     // The manual result wins on the lines it covers, so the automatic
     // translation's inline overlays have to be re-rendered without them.
-    this.renderAutoChannel(editor);
+    this.renderAutoOverlays(editor);
   }
 
   /** Remove the manual translation's inline overlays from the active editor; the automatic translation's inline overlays stay. */
@@ -147,7 +147,7 @@ export class OverlayManager {
     this.manualLines.delete(this.editorKey(editor));
 
     // Restore the auto overlays the manual overlay was covering.
-    this.renderAutoChannel(editor);
+    this.renderAutoOverlays(editor);
   }
 
   /**
@@ -163,7 +163,7 @@ export class OverlayManager {
       editor,
       overlays: [...overlays],
     });
-    this.renderAutoChannel(editor);
+    this.renderAutoOverlays(editor);
   }
 
   /** Remove the automatic translation's inline overlays of a single editor. */
@@ -190,7 +190,7 @@ export class OverlayManager {
   // -------------------------------------------------------------------------
 
   /** Render the automatic translation's inline overlays of one editor, skipping the manually covered lines. */
-  private renderAutoChannel(editor: vscode.TextEditor): void {
+  private renderAutoOverlays(editor: vscode.TextEditor): void {
     const key = this.editorKey(editor);
     const state = this.autoStates.get(key);
     const manualLines = this.manualLines.get(key);
@@ -210,9 +210,9 @@ export class OverlayManager {
   }
 
   /** Re-render the automatic translation's inline overlays of every editor that has one. */
-  private renderAllAutoChannels(): void {
+  private renderAllAutoOverlays(): void {
     for (const state of this.autoStates.values()) {
-      this.renderAutoChannel(state.editor);
+      this.renderAutoOverlays(state.editor);
     }
   }
 

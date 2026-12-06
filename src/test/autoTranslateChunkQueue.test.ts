@@ -93,6 +93,8 @@ class FakeEvents {
 
   onDidChangeSettings = (): { dispose(): void } => ({ dispose: () => { /* 后续票处理配置变化 */ } });
 
+  onDidCloseDocument = (): { dispose(): void } => ({ dispose: () => { /* 后续票处理文档关闭 */ } });
+
   asSource(): AutoTranslateEventSource {
     return this;
   }

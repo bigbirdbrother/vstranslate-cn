@@ -64,6 +64,7 @@ const events: AutoTranslateEventSource = {
   onDidChangeActiveDocument: () => ({ dispose: () => { /* 不触发 */ } }),
   onDidChangeDocument: () => ({ dispose: () => { /* 后续票处理 */ } }),
   onDidChangeSettings: () => ({ dispose: () => { /* 后续票处理 */ } }),
+  onDidCloseDocument: () => ({ dispose: () => { /* 后续票处理 */ } }),
 };
 
 const extractor: LineExtractor = {

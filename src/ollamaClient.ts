@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { parseTranslationResponse } from "./translationParser";
 import type { LineTranslation } from "./translationParser";
 import { OllamaConnectionError } from "./ollamaErrors";
+import { CONFIG_SECTION } from "./config";
 
 export type { LineTranslation } from "./translationParser";
 
@@ -49,7 +50,7 @@ Lines to translate:
 `;
 
 export function getOllamaConfig(): OllamaConfig {
-  const config = vscode.workspace.getConfiguration("vstranslate");
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const timeoutSecs = config.get<number>("ollamaTimeout", 30);
   const customPrompt = config.get<string>("translationPrompt", "");
   return {

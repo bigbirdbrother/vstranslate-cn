@@ -2,9 +2,7 @@ import * as vscode from "vscode";
 import {
   translateWithOllama,
   getOllamaModels,
-  getOllamaConfig,
   getOutputChannel,
-  requestUiLabels,
 } from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
 import { isSameAsSource } from "./translationParser";
@@ -15,29 +13,9 @@ import {
 } from "./commentParser";
 import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
-import { AutoTranslateController } from "./autoTranslate/controller";
-import { InMemoryTranslationCache } from "./autoTranslate/cache";
-import { createAutoExtractor } from "./autoTranslate/autoExtractor";
-import { computeChangedLines } from "./autoTranslate/changeLines";
-import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
-import {
-  AUTO_TRANSLATE_SETTING_KEYS,
-  CONFIG_SECTION,
-  SETTING_AUTO_TRANSLATE,
-  SETTING_AUTO_TRANSLATE_CONCURRENCY,
-  SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL,
-  SETTING_OLLAMA_ENDPOINT,
-  SETTING_OLLAMA_MODEL,
-  settingName,
-} from "./autoTranslate/constants";
-import type {
-  AutoTranslateEventSource,
-  AutoTranslatePorts,
-} from "./autoTranslate/ports";
-import type {
-  AutoTranslateDocument,
-  AutoTranslateSettings,
-} from "./autoTranslate/types";
+import { startAutoTranslate } from "./autoTranslate/wiring";
+import { CONFIG_SECTION, settingName } from "./config";
+import { SETTING_OLLAMA_MODEL } from "./autoTranslate/constants";
 
 // Binary file extensions to skip — everything else is fair game.
 const BINARY_EXTENSIONS = new Set([
@@ -283,74 +261,6 @@ function warnIfUnrecognized(doc: vscode.TextDocument): void {
 // ---------------------------------------------------------------------------
 // 自动翻译的接线（自动翻译的行内浮层）
 // ---------------------------------------------------------------------------
-
-// Builds the live view of a document the auto-translation controller works on:
-// lineAt delegates to the VS Code document, so the controller always reads the
-// current content.
-function toAutoDocument(doc: vscode.TextDocument): AutoTranslateDocument {
-  return {
-    uri: doc.uri.toString(),
-    scheme: doc.uri.scheme,
-    languageId: doc.languageId,
-    get lineCount() { return doc.lineCount; },
-    lineAt: (line: number) => ({ text: doc.lineAt(line).text }),
-  };
-}
-
-// Finds the editor showing a document (by its URI string).
-function findEditorByUri(uri: string): vscode.TextEditor | undefined {
-  return vscode.window.visibleTextEditors.find(
-    (editor) => editor.document.uri.toString() === uri
-  );
-}
-
-// 占位文案本地化（ADR 0001）：目标语言由模型自身的系统提示词决定，
-// 结果按 endpoint + model 缓存，请求失败回退写死的中文。
-const placeholderTexts = new PlaceholderTextProvider(
-  (words) => requestUiLabels(words),
-  (message) => {
-    getOutputChannel().appendLine(
-      `[${new Date().toLocaleTimeString()}] 占位文案本地化失败：${message}`
-    );
-  }
-);
-
-// Reads the settings snapshot the auto-translation controller needs.
-function readAutoTranslateSettings(): AutoTranslateSettings {
-  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  const ollama = getOllamaConfig();
-  // 占位文案来自本地化缓存；本地化还没回来时是写死的中文。
-  const texts = placeholderTexts.texts(ollama.endpoint, ollama.model);
-  return {
-    enabled: config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false),
-    // 并发数至少为 1，请求间隔不小于 0。
-    concurrency: Math.max(
-      1,
-      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_CONCURRENCY), 1)) || 1
-    ),
-    requestIntervalMs: Math.max(
-      0,
-      Math.trunc(config.get<number>(settingName(SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL), 0)) || 0
-    ),
-    translatingText: texts.translatingText,
-    failedText: texts.failedText,
-  };
-}
-
-// Prefetches the localized placeholder texts — only when the automatic
-// translation is switched on (ADR 0001).
-//
-// `onReady` is called once the texts are in, so the placeholders that are
-// already on screen switch to the target language.
-function prefetchPlaceholderTexts(onReady?: () => void): void {
-  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  if (!config.get<boolean>(settingName(SETTING_AUTO_TRANSLATE), false)) { return; }
-
-  const ollama = getOllamaConfig();
-  void placeholderTexts.prefetch(ollama.endpoint, ollama.model).then(() => {
-    onReady?.();
-  });
-}
 
 export function activate(context: vscode.ExtensionContext): void {
   const overlayManager = new OverlayManager();
@@ -923,90 +833,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // 自动翻译的接线（自动翻译的行内浮层）
   // -------------------------------------------------------------------------
 
-  const autoPorts: AutoTranslatePorts = {
-    translate: (lines) => translateWithOllama(lines),
-    renderOverlays: (doc, overlays) => {
-      const editor = findEditorByUri(doc.uri);
-      if (!editor) { return; }
-      overlayManager.showAutoOverlays(editor, overlays);
-    },
-    clearOverlays: (doc) => {
-      const editor = findEditorByUri(doc.uri);
-      if (!editor) { return; }
-      overlayManager.clearAutoOverlays(editor);
-    },
-    getSettings: readAutoTranslateSettings,
-    // 自动流程不弹进度通知、不弹错误弹窗，失败只写输出通道。
-    log: (message) => {
-      getOutputChannel().appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
-    },
-    setTimeout: (callback, ms) => setTimeout(callback, ms),
-    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-  };
-
-  const autoEvents: AutoTranslateEventSource = {
-    getActiveDocument: () => {
-      const editor = vscode.window.activeTextEditor;
-      return editor ? toAutoDocument(editor.document) : undefined;
-    },
-    onDidChangeActiveDocument: (callback) => {
-      const subscription = vscode.window.onDidChangeActiveTextEditor((editor) => {
-        callback(editor ? toAutoDocument(editor.document) : undefined);
-      });
-      return { dispose: () => subscription.dispose() };
-    },
-    onDidChangeDocument: (callback) => {
-      const subscription = vscode.workspace.onDidChangeTextDocument((event) => {
-        if (event.contentChanges.length === 0) { return; }
-        // 受影响的行号（插入多行时新插入的行也算进去）。
-        const changedLines = computeChangedLines(
-          event.contentChanges.map((change) => ({
-            startLine: change.range.start.line,
-            endLine: change.range.end.line,
-            text: change.text,
-          }))
-        );
-        callback(toAutoDocument(event.document), changedLines);
-      });
-      return { dispose: () => subscription.dispose() };
-    },
-    onDidChangeSettings: (callback) => {
-      const subscription = vscode.workspace.onDidChangeConfiguration((event) => {
-        // 逐项判断哪些自动翻译关心的配置变了，控制器按 key 分类响应。
-        const changed = AUTO_TRANSLATE_SETTING_KEYS.filter((key) =>
-          event.affectsConfiguration(key)
-        );
-        if (changed.length > 0) { callback(changed); }
-      });
-      return { dispose: () => subscription.dispose() };
-    },
-  };
-
-  const autoTranslateController = new AutoTranslateController(
-    autoPorts,
-    autoEvents,
-    // 自动翻译的行提取：markdown 走全文翻译，其它语言走注释翻译。
-    createAutoExtractor(),
-    // 翻译缓存：会话级内存缓存，不写磁盘、不跨重启保留。
-    new InMemoryTranslationCache()
-  );
-  autoTranslateController.start();
-
-  // 占位文案本地化（ADR 0001）：自动翻译开启时预取一次本地化文案。
-  // 文案到达后刷新已渲染的占位 —— 不用重新翻译。
-  prefetchPlaceholderTexts(() => { autoTranslateController.refreshOverlayTexts(); });
-
-  // 模型或 endpoint 变更时清空文案缓存并重新预取；
-  // 自动翻译被重新开启时也会在这里预取一次。
-  const placeholderConfigListener = vscode.workspace.onDidChangeConfiguration((event) => {
-    if (
-      event.affectsConfiguration(SETTING_OLLAMA_MODEL) ||
-      event.affectsConfiguration(SETTING_OLLAMA_ENDPOINT)
-    ) {
-      placeholderTexts.invalidate();
-    }
-    prefetchPlaceholderTexts(() => { autoTranslateController.refreshOverlayTexts(); });
-  });
+  const autoTranslate = startAutoTranslate(overlayManager);
 
   context.subscriptions.push(
     translateCommand,
@@ -1028,8 +855,7 @@ export function activate(context: vscode.ExtensionContext): void {
     showLogsCommand,
     selectionChangeListener,
     overlayManager,
-    autoTranslateController,
-    placeholderConfigListener
+    autoTranslate
   );
 }
 

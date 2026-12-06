@@ -123,6 +123,8 @@ class FakeEvents {
 
   onDidChangeSettings = (): { dispose(): void } => ({ dispose: () => { /* 后续票处理配置变化 */ } });
 
+  onDidCloseDocument = (): { dispose(): void } => ({ dispose: () => { /* 后续票处理文档关闭 */ } });
+
   asSource(): AutoTranslateEventSource {
     return this;
   }
@@ -242,6 +244,45 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     const render = lastRenderOf(world, DOC_A);
     expect(overlayAt(render, 0)).toEqual({ line: 0, text: "译文0", kind: "translation" });
     expect(overlayAt(render, 29)).toEqual({ line: 29, text: "译文29", kind: "translation" });
+  });
+
+  test("切换标签页后未派发行的翻译中占位被撤掉", async () => {
+    const world = new FakeWorld();
+    world.autoComplete = false;
+    const cache = new FakeCache();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument(DOC_A);
+
+    const linesA = linesOf("A", 40);
+    const linesB = linesOf("B", 2);
+    const extractor: LineExtractor = {
+      extract: (doc) => (doc.uri === DOC_A ? linesA : linesB),
+    };
+
+    const controller = new AutoTranslateController(
+      world.ports,
+      events.asSource(),
+      extractor,
+      cache
+    );
+    controller.start();
+    await flush();
+
+    // A 的第一块（0-29 行）已经派发出去，第二块（30-39 行）还在排队。
+    expect(callsOf(world, "A")).toHaveLength(1);
+
+    // 切到 B：A 的队列被取消。
+    events.handler!(fakeDocument(DOC_B));
+    await flush();
+
+    const render = lastRenderOf(world, DOC_A);
+
+    // 未派发的块不会再有译文：它们的翻译中占位被撤掉，不再悬着。
+    expect(overlayAt(render, 30)).toBeUndefined();
+    expect(overlayAt(render, 39)).toBeUndefined();
+
+    // 在途的块还会回来：它的行仍然显示翻译中占位。
+    expect(overlayAt(render, 0)).toEqual({ line: 0, text: "翻译中", kind: "translating" });
   });
 
   test("切回文件时缓存命中的行直接显示，其余行重新入队", async () => {

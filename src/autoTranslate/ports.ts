@@ -91,6 +91,16 @@ export interface AutoTranslateEventSource {
   onDidChangeSettings(
     callback: (changedKeys: readonly string[]) => void
   ): AutoTranslateDisposable | void;
+  /**
+   * A document was closed.
+   *
+   * The callback receives the URI of the closed document — the controller
+   * drops everything it holds for it (the document view and its inline
+   * overlays).
+   */
+  onDidCloseDocument(
+    callback: (uri: string) => void
+  ): AutoTranslateDisposable | void;
 }
 
 /** Pluggable line extraction strategy — keeps queue/cache/debounce content-agnostic. */

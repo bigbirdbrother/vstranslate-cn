@@ -1,6 +1,5 @@
 import {
   AUTO_TRANSLATE_SETTING_KEYS,
-  CONFIG_SECTION,
   SETTING_AUTO_TRANSLATE,
   SETTING_AUTO_TRANSLATE_CONCURRENCY,
   SETTING_AUTO_TRANSLATE_REQUEST_INTERVAL,
@@ -9,8 +8,8 @@ import {
   SETTING_OVERLAY_ANCHOR,
   SETTING_OVERLAY_COLOR,
   SETTING_TRANSLATION_PROMPT,
-  settingName,
 } from "../autoTranslate/constants";
+import { CONFIG_SECTION, settingKey, settingName } from "../config";
 
 /** 自动翻译用到的全部配置键。 */
 const ALL_SETTING_KEYS = [
@@ -35,6 +34,11 @@ describe("自动翻译的配置键常量", () => {
     expect(settingName(SETTING_OVERLAY_COLOR)).toBe("overlayColor");
     expect(settingName(SETTING_AUTO_TRANSLATE)).toBe("autoTranslate");
     expect(settingName(SETTING_AUTO_TRANSLATE_CONCURRENCY)).toBe("autoTranslateConcurrency");
+  });
+
+  it("settingKey 用配置节名拼出完整键", () => {
+    expect(settingKey("overlayColor")).toBe(`${CONFIG_SECTION}.overlayColor`);
+    expect(settingKey("overlayColor")).toBe(SETTING_OVERLAY_COLOR);
   });
 
   it("配置键互不重复", () => {

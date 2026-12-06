@@ -38,6 +38,21 @@ export interface AutoTranslatePorts {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * 翻译缓存 —— 会话级内存缓存。
+ *
+ * 它不是 `AutoTranslatePorts` 的一部分：缓存由控制器通过构造参数注入，
+ * 实现放在 `src/autoTranslate/cache.ts`（不写磁盘、不跨重启保留）。
+ */
+export interface TranslationCache {
+  /** 取回该行在当前内容下的译文；未命中时是 undefined。 */
+  get(uri: string, line: number, content: string): string | undefined;
+  /** 记下该行在当前内容下的译文。 */
+  set(uri: string, line: number, content: string, translation: string): void;
+  /** 整体失效：模型、endpoint 或提示词变了时调用。 */
+  clear(): void;
+}
+
 /** Source of the events the controller reacts to. */
 export interface AutoTranslateEventSource {
   /** The document that is active right now (undefined when there is none). */
@@ -50,8 +65,16 @@ export interface AutoTranslateEventSource {
   onDidChangeDocument(
     callback: (doc: AutoTranslateDocument) => void
   ): AutoTranslateDisposable | void;
-  /** Any vstranslate setting changed. */
-  onDidChangeSettings(callback: () => void): AutoTranslateDisposable | void;
+  /**
+   * Any vstranslate setting changed.
+   *
+   * The callback receives the keys that changed (full configuration keys,
+   * e.g. `vstranslate.overlayColor`), so the controller can react to each
+   * kind of change on its own.
+   */
+  onDidChangeSettings(
+    callback: (changedKeys: readonly string[]) => void
+  ): AutoTranslateDisposable | void;
 }
 
 /** Pluggable line extraction strategy — keeps queue/cache/debounce content-agnostic. */

@@ -6,6 +6,7 @@ import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
   LineExtractor,
+  TranslationCache,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -26,6 +27,13 @@ const DEFAULT_SETTINGS: AutoTranslateSettings = {
   errorColor: "#F14C4C",
   translatingText: "翻译中",
   failedText: "翻译失败",
+};
+
+/** 空缓存：既有测试不关心翻译缓存的行为。 */
+const emptyCache: TranslationCache = {
+  get: () => undefined,
+  set: () => { /* 不记录 */ },
+  clear: () => { /* 不记录 */ },
 };
 
 /** 构造一个最小的文档视图。 */
@@ -134,7 +142,7 @@ describe("AutoTranslateController — 触发自动翻译", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -150,7 +158,7 @@ describe("AutoTranslateController — 触发自动翻译", () => {
     const world = new FakeWorld();
     const events = new FakeEvents();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
     expect(world.translateCalls).toHaveLength(0);
@@ -168,7 +176,7 @@ describe("AutoTranslateController — 触发自动翻译", () => {
     const world = new FakeWorld();
     const events = new FakeEvents();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -190,7 +198,7 @@ describe("AutoTranslateController — 译文渲染", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -219,7 +227,7 @@ describe("AutoTranslateController — 译文渲染", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -241,7 +249,7 @@ describe("AutoTranslateController — 关闭与失败", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -258,7 +266,7 @@ describe("AutoTranslateController — 关闭与失败", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument({ scheme: "untitled" });
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -271,7 +279,7 @@ describe("AutoTranslateController — 关闭与失败", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument({ languageId: "plaintext" });
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 
@@ -287,7 +295,7 @@ describe("AutoTranslateController — 关闭与失败", () => {
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();
 
-    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor);
+    const controller = new AutoTranslateController(world.ports, events.asSource(), extractor, emptyCache);
     controller.start();
     await controller.whenIdle();
 

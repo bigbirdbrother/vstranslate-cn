@@ -3,6 +3,7 @@ import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
   LineExtractor,
+  TranslationCache,
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
@@ -75,8 +76,15 @@ const extractor: LineExtractor = {
   ],
 };
 
+/** 空缓存：既有测试不关心翻译缓存的行为。 */
+const emptyCache: TranslationCache = {
+  get: () => undefined,
+  set: () => { /* 不记录 */ },
+  clear: () => { /* 不记录 */ },
+};
+
 async function run(world: FakeWorld): Promise<void> {
-  const controller = new AutoTranslateController(world.ports, events, extractor);
+  const controller = new AutoTranslateController(world.ports, events, extractor, emptyCache);
   controller.start();
   await controller.whenIdle();
 }

@@ -17,6 +17,7 @@ import { extractStrings, StringInfo } from "./stringParser";
 import { AutoTranslateController } from "./autoTranslate/controller";
 import { InMemoryTranslationCache } from "./autoTranslate/cache";
 import { createCommentExtractor } from "./autoTranslate/commentExtractor";
+import { computeChangedLines } from "./autoTranslate/changeLines";
 import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
 import { AUTO_TRANSLATE_SETTING_KEYS } from "./autoTranslate/constants";
 import type {
@@ -939,7 +940,15 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     onDidChangeDocument: (callback) => {
       const subscription = vscode.workspace.onDidChangeTextDocument((event) => {
-        callback(toAutoDocument(event.document));
+        if (event.contentChanges.length === 0) { return; }
+        // 受影响的行号（插入多行时新插入的行也算进去）。
+        const changedLines = computeChangedLines(
+          event.contentChanges.map((change) => ({
+            startLine: change.range.start.line,
+            text: change.text,
+          }))
+        );
+        callback(toAutoDocument(event.document), changedLines);
       });
       return { dispose: () => subscription.dispose() };
     },

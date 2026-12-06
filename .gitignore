@@ -3,4 +3,4 @@ node_modules/
 *.vsix
 .vscode/
 CLAUDE.md
-test.txt
+test.txtnode_modules

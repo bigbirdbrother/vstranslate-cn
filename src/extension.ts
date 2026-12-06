@@ -1,5 +1,11 @@
 import * as vscode from "vscode";
-import { translateWithOllama, getOllamaModels, getOutputChannel } from "./ollamaClient";
+import {
+  translateWithOllama,
+  getOllamaModels,
+  getOllamaConfig,
+  getOutputChannel,
+  requestUiLabels,
+} from "./ollamaClient";
 import { OverlayManager } from "./overlayManager";
 import {
   CommentLine,
@@ -10,6 +16,7 @@ import { getCommentSyntax } from "./languageConfig";
 import { extractStrings, StringInfo } from "./stringParser";
 import { AutoTranslateController } from "./autoTranslate/controller";
 import { createCommentExtractor } from "./autoTranslate/commentExtractor";
+import { PlaceholderTextProvider } from "./autoTranslate/placeholderTexts";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -284,9 +291,23 @@ function findEditorByUri(uri: string): vscode.TextEditor | undefined {
   );
 }
 
+// 占位文案本地化（ADR 0001）：目标语言由模型自身的系统提示词决定，
+// 结果按 endpoint + model 缓存，请求失败回退写死的中文。
+const placeholderTexts = new PlaceholderTextProvider(
+  (words) => requestUiLabels(words),
+  (message) => {
+    getOutputChannel().appendLine(
+      `[${new Date().toLocaleTimeString()}] 占位文案本地化失败：${message}`
+    );
+  }
+);
+
 // Reads the settings snapshot the auto-translation controller needs.
 function readAutoTranslateSettings(): AutoTranslateSettings {
   const config = vscode.workspace.getConfiguration("vstranslate");
+  const ollama = getOllamaConfig();
+  // 占位文案来自本地化缓存；本地化还没回来时是写死的中文。
+  const texts = placeholderTexts.texts(ollama.endpoint, ollama.model);
   return {
     enabled: config.get<boolean>("autoTranslate", false),
     // 并发数至少为 1，请求间隔不小于 0。
@@ -300,10 +321,19 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
       : "lineEnd",
     color: config.get<string>("overlayColor", "#4EC9B0"),
     errorColor: "#F14C4C",
-    // 占位文案在 #9 本地化，这里先用写死的中文。
-    translatingText: "翻译中",
-    failedText: "翻译失败",
+    translatingText: texts.translatingText,
+    failedText: texts.failedText,
   };
+}
+
+// Prefetches the localized placeholder texts — only when the automatic
+// translation is switched on (ADR 0001).
+function prefetchPlaceholderTexts(): void {
+  const config = vscode.workspace.getConfiguration("vstranslate");
+  if (!config.get<boolean>("autoTranslate", false)) { return; }
+
+  const ollama = getOllamaConfig();
+  void placeholderTexts.prefetch(ollama.endpoint, ollama.model);
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -926,6 +956,21 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   autoTranslateController.start();
 
+  // 占位文案本地化（ADR 0001）：自动翻译开启时预取一次本地化文案。
+  prefetchPlaceholderTexts();
+
+  // 模型或 endpoint 变更时清空文案缓存并重新预取；
+  // 自动翻译被重新开启时也会在这里预取一次。
+  const placeholderConfigListener = vscode.workspace.onDidChangeConfiguration((event) => {
+    if (
+      event.affectsConfiguration("vstranslate.ollamaModel") ||
+      event.affectsConfiguration("vstranslate.ollamaEndpoint")
+    ) {
+      placeholderTexts.invalidate();
+    }
+    prefetchPlaceholderTexts();
+  });
+
   context.subscriptions.push(
     translateCommand,
     replaceCommand,
@@ -946,7 +991,8 @@ export function activate(context: vscode.ExtensionContext): void {
     showLogsCommand,
     selectionChangeListener,
     overlayManager,
-    autoTranslateController
+    autoTranslateController,
+    placeholderConfigListener
   );
 }
 

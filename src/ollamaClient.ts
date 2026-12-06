@@ -37,6 +37,17 @@ Do not add extra lines, explanations, or blank lines. If a line is already in Si
 Lines to translate:
 `;
 
+// The UI-label request (ADR 0001) deliberately does NOT use the user's
+// translationPrompt: that prompt forces Simplified Chinese, while the target
+// language of the placeholder texts must be decided by the model's own system
+// prompt.
+export const UI_LABEL_PROMPT = `Translate each UI string below into the target language defined by your own system instructions (the language you are configured to translate into).
+Output ONLY the translated strings in the exact same format: "N|translated text".
+Do not add extra lines, explanations, or blank lines.
+
+Lines to translate:
+`;
+
 export function getOllamaConfig(): OllamaConfig {
   const config = vscode.workspace.getConfiguration("vstranslate");
   const timeoutSecs = config.get<number>("ollamaTimeout", 30);
@@ -107,6 +118,12 @@ function buildPrompt(basePrompt: string, lines: { line: number; text: string }[]
   return basePrompt.includes("{{lines}}")
     ? basePrompt.replace("{{lines}}", numbered)
     : basePrompt + numbered;
+}
+
+// Builds the prompt of the UI-label request: a short instruction plus the
+// numbered lines, reusing the numbering format of the regular translation.
+export function buildUiLabelPrompt(words: { line: number; text: string }[]): string {
+  return buildPrompt(UI_LABEL_PROMPT, words);
 }
 
 function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
@@ -214,6 +231,24 @@ export async function translateWithOllama(lines: { line: number; text: string }[
   log(`Parsed ${result.length}/${lines.length} line(s)`);
   if (result.length === 0 && response.trim().length > 0) {
     log("Warning: response did not match the expected \"N|translated text\" format.");
+  }
+
+  return result;
+}
+
+// Asks the model to translate the UI words into the language of its own system
+// prompt (ADR 0001). Unlike translateWithOllama it does not send the user's
+// translationPrompt, because that prompt would force Simplified Chinese.
+export async function requestUiLabels(words: { line: number; text: string }[]): Promise<LineTranslation[]> {
+  const config = getOllamaConfig();
+  log(`UI labels → model=${config.model} endpoint=${config.endpoint} words=${words.length}`);
+
+  const response = await callOllama(config, buildUiLabelPrompt(words));
+  const result = parseTranslationResponse(response);
+
+  log(`Parsed ${result.length}/${words.length} UI label(s)`);
+  if (result.length === 0 && response.trim().length > 0) {
+    log("Warning: UI label response did not match the expected \"N|translated text\" format.");
   }
 
   return result;

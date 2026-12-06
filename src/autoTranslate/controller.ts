@@ -204,7 +204,7 @@ export class AutoTranslateController {
     try {
       lines = await this.extractor.extract(doc);
     } catch (err) {
-      this.ports.log(`自动翻译失败（提取注释 ${doc.uri}）：${errorMessage(err)}`);
+      this.ports.log(`自动翻译失败（提取待翻译行 ${doc.uri}）：${errorMessage(err)}`);
       return;
     }
     if (lines.length === 0) { return; }

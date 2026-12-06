@@ -289,9 +289,12 @@ function readAutoTranslateSettings(): AutoTranslateSettings {
   const config = vscode.workspace.getConfiguration("vstranslate");
   return {
     enabled: config.get<boolean>("autoTranslate", false),
-    // 并发数与请求间隔由后续票实现（#5），这里先给默认值。
-    concurrency: 1,
-    requestIntervalMs: 0,
+    // 并发数至少为 1，请求间隔不小于 0。
+    concurrency: Math.max(1, Math.trunc(config.get<number>("autoTranslateConcurrency", 1)) || 1),
+    requestIntervalMs: Math.max(
+      0,
+      Math.trunc(config.get<number>("autoTranslateRequestInterval", 0)) || 0
+    ),
     anchor: config.get<string>("overlayAnchor", "lineEnd") === "lineStart"
       ? "lineStart"
       : "lineEnd",

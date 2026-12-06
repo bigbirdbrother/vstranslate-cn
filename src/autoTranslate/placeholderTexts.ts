@@ -60,6 +60,13 @@ export class PlaceholderTextProvider {
   private readonly cache = new Map<string, PlaceholderTexts>();
   /** 在途请求，按缓存键索引 —— 同一个键的并发预取共用一次请求。 */
   private readonly inFlight = new Map<string, Promise<PlaceholderTexts>>();
+  /**
+   * 代次标记：每次 `invalidate()` 递增。
+   *
+   * 在途请求带着它发起时的代次回来；代次已经变了就说明这个请求作废了
+   * （模型或 endpoint 变了），它的结果不能写回缓存。
+   */
+  private generation = 0;
 
   constructor(
     private readonly request: PlaceholderTextRequest,
@@ -84,10 +91,13 @@ export class PlaceholderTextProvider {
     const running = this.inFlight.get(key);
     if (running) { return running; }
 
+    const generation = this.generation;
     const pending = this.request(UI_LABEL_WORDS).then(
       (translations) => {
         this.inFlight.delete(key);
         const texts = toPlaceholderTexts(translations);
+        // 请求已经作废（invalidate 发生在途）：结果不写回缓存。
+        if (generation !== this.generation) { return texts; }
         this.cache.set(key, texts);
         return texts;
       },
@@ -96,7 +106,9 @@ export class PlaceholderTextProvider {
         const message = err instanceof Error ? err.message : String(err);
         this.onFailure?.(message);
         // 失败也缓存回退文案：同一个缓存键只请求一次。
-        this.cache.set(key, FALLBACK_PLACEHOLDER_TEXTS);
+        if (generation === this.generation) {
+          this.cache.set(key, FALLBACK_PLACEHOLDER_TEXTS);
+        }
         return FALLBACK_PLACEHOLDER_TEXTS;
       }
     );
@@ -105,8 +117,15 @@ export class PlaceholderTextProvider {
     return pending;
   }
 
-  /** 清空缓存 —— 模型或 endpoint 变更时调用。 */
+  /**
+   * 清空缓存 —— 模型或 endpoint 变更时调用。
+   *
+   * 在途请求一起作废（代次递增）：它们回来时不会把旧文案写回缓存，
+   * 新的预取也可以重新发起请求。
+   */
   invalidate(): void {
+    this.generation += 1;
     this.cache.clear();
+    this.inFlight.clear();
   }
 }

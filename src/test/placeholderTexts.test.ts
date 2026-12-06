@@ -198,4 +198,62 @@ describe("占位文案本地化 — 缓存", () => {
     await provider.prefetch(ENDPOINT, MODEL);
     expect(fake.calls).toHaveLength(2);
   });
+
+  test("invalidate 后在途请求的结果不写回缓存", async () => {
+    const fake = new FakeLocalizer();
+    const resolvers: ((value: LineTranslation[]) => void)[] = [];
+    fake.answer = () => new Promise<LineTranslation[]>((resolve) => {
+      resolvers.push(resolve);
+    });
+    const provider = providerOf(fake);
+
+    // 请求在途。
+    const pending = provider.prefetch(ENDPOINT, MODEL);
+    expect(fake.calls).toHaveLength(1);
+
+    // 模型/endpoint 变更：缓存失效，在途请求作废。
+    provider.invalidate();
+
+    // 在途请求这时才返回 —— 结果属于失效前的那个缓存键，不能写回缓存。
+    resolvers[0]([
+      { line: 1, text: "Traduciendo" },
+      { line: 2, text: "Falló la traducción" },
+    ]);
+    await pending;
+
+    expect(provider.texts(ENDPOINT, MODEL)).toEqual(FALLBACK_PLACEHOLDER_TEXTS);
+  });
+
+  test("invalidate 后可以重新预取同一个缓存键", async () => {
+    const fake = new FakeLocalizer();
+    const resolvers: ((value: LineTranslation[]) => void)[] = [];
+    fake.answer = () => new Promise<LineTranslation[]>((resolve) => {
+      resolvers.push(resolve);
+    });
+    const provider = providerOf(fake);
+
+    const pending = provider.prefetch(ENDPOINT, MODEL);
+    provider.invalidate();
+
+    // 失效后重新预取：允许发起新请求。
+    const second = provider.prefetch(ENDPOINT, MODEL);
+    expect(fake.calls).toHaveLength(2);
+
+    resolvers[0]([
+      { line: 1, text: "旧文案" },
+      { line: 2, text: "旧文案2" },
+    ]);
+    resolvers[1]([
+      { line: 1, text: "Traduciendo" },
+      { line: 2, text: "Falló la traducción" },
+    ]);
+    await pending;
+    await second;
+
+    // 新请求的结果写进缓存。
+    expect(provider.texts(ENDPOINT, MODEL)).toEqual({
+      translatingText: "Traduciendo",
+      failedText: "Falló la traducción",
+    });
+  });
 });

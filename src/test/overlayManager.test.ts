@@ -329,3 +329,36 @@ describe("OverlayManager — 自动翻译行内浮层的渲染细节", () => {
     expect(singleDecoration(editor).renderOptions?.after?.color).toBe("#FF0000");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 关闭自动翻译
+// ---------------------------------------------------------------------------
+
+describe("OverlayManager — 关闭自动翻译", () => {
+  test("自动翻译关闭后所有编辑器的自动翻译行内浮层都被清除", () => {
+    const manager = new OverlayManager();
+    const first = fakeEditor("file:///a.ts", ["// a"]);
+    const second = fakeEditor("file:///b.ts", ["// b"]);
+
+    manager.showAutoOverlays(asEditor(first), [autoOverlay({ line: 0, text: "甲译文" })]);
+    manager.showAutoOverlays(asEditor(second), [autoOverlay({ line: 0, text: "乙译文" })]);
+
+    __setConfigValue("vstranslate.autoTranslate", false);
+    __fireConfigurationChange(["vstranslate.autoTranslate"]);
+
+    expect(renderedTexts(first)).toEqual([]);
+    expect(renderedTexts(second)).toEqual([]);
+  });
+
+  test("自动翻译关闭不影响手动翻译的行内浮层", () => {
+    const manager = new OverlayManager();
+    const editor = fakeEditor("file:///a.ts", ["// a"]);
+
+    manager.showTranslation(asEditor(editor), [{ line: 0, text: "手动译文" }]);
+
+    __setConfigValue("vstranslate.autoTranslate", false);
+    __fireConfigurationChange(["vstranslate.autoTranslate"]);
+
+    expect(renderedTexts(editor)).toEqual(["  [手动译文]"]);
+  });
+});

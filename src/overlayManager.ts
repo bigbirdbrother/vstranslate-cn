@@ -63,6 +63,15 @@ export class OverlayManager {
         this.clear();
         this.renderAllAutoChannels();
       }
+
+      // Switching the automatic translation off removes its inline overlays
+      // right away — the manual translation's inline overlays stay.
+      if (
+        e.affectsConfiguration("vstranslate.autoTranslate") &&
+        !this.isAutoTranslateEnabled()
+      ) {
+        this.clearAllAutoOverlays();
+      }
     });
 
     // A closed document's overlays are gone with it — drop the state so the
@@ -273,6 +282,13 @@ export class OverlayManager {
     return vscode.workspace
       .getConfiguration("vstranslate")
       .get<string>("overlayColor", "#4EC9B0");
+  }
+
+  /** Whether the automatic translation is switched on. */
+  private isAutoTranslateEnabled(): boolean {
+    return vscode.workspace
+      .getConfiguration("vstranslate")
+      .get<boolean>("autoTranslate", false);
   }
 
   private isRenderAtLineStart(): boolean {

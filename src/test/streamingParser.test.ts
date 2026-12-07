@@ -44,6 +44,10 @@ describe("streaming translation parser", () => {
     { name: "Chinese quotes around a single line", text: "“1|第一行”" },
     { name: "corner brackets around the whole response", text: "「1|第一行\n2|第二行」" },
     { name: "a code fence", text: "```text\n1|第一行\n```" },
+    { name: "a code fence around the whole quoted response", text: '```\n"1|第一行\n2|第二行"\n```' },
+    { name: "a code fence around Chinese quotes", text: "```\n“1|第一行\n2|第二行”\n```" },
+    { name: "a code fence around quotes on each line", text: '```\n"1|第一行"\n"2|第二行"\n```' },
+    { name: "quoted response followed by a line without a number", text: '"1|第一行\n2|第二行"\ntrailing junk' },
   ];
 
   it.each(responses)("produces the same lines as the batch path: $name", ({ text }) => {

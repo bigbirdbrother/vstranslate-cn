@@ -139,8 +139,12 @@ export function createTranslationResponseParser(): TranslationResponseParser {
       const line = rawLine.trim();
       if (!line) { return undefined; }
 
+      // 围栏行不带译文 —— 它也不能决定「上一行是不是最后一行」。
+      // 围栏可以出现在响应的任何位置（开头的 ``` 与结尾的 ```），
+      // 所以这一判断在「是否已决定引号形态」之前做。
+      if (isCodeFenceLine(line)) { return undefined; }
+
       if (!decided) {
-        if (isCodeFenceLine(line)) { return undefined; }
         decided = true;
         wrapper = detectResponseWrapper(line);
       }
@@ -153,6 +157,11 @@ export function createTranslationResponseParser(): TranslationResponseParser {
 
       const translation = parseTranslationLine(content);
       if (!wrapper) { return translation; }
+
+      // 不是译文的行不能释放扣留的那一行 —— 扣留只由译文行与 flush 决定。
+      // 少了这一句，围栏行或垃圾行会把扣留的末行提前放出去，
+      // 末行上的收引号就来不及剥掉了。
+      if (!translation) { return undefined; }
 
       // 整段包裹：这一行先留着 —— 下一行来了才知道它是不是最后一行，
       // 也就才知道它带的是不是整段包裹的收引号。

@@ -1,6 +1,6 @@
 import * as http from "http";
 import type { AddressInfo } from "net";
-import { streamTranslations, translateWithOllama } from "../ollamaClient";
+import { requestUiLabels, streamTranslations, translateWithOllama } from "../ollamaClient";
 import type { LineTranslation } from "../translationParser";
 import { __outputLines, __resetMock, __setConfigValue } from "./__mocks__/vscode";
 
@@ -240,6 +240,52 @@ describe("批量翻译 — 与流式路径共用同一份请求", () => {
       expect(
         __outputLines().some((line) => line.includes("Retry for line 0 failed"))
       ).toBe(true);
+    } finally {
+      await ollama.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 被围栏与引号包裹的响应（票 #28）
+// ---------------------------------------------------------------------------
+
+describe("被围栏与引号包裹的响应", () => {
+  test("批量路径：围栏套着整段引号时，末行不多带收引号", async () => {
+    const ollama = await startOllama(() => ({
+      body: JSON.stringify({ response: '```\n"0|译文0\n1|译文1"\n```' }),
+    }));
+    __setConfigValue("vstranslate.ollamaEndpoint", ollama.url);
+
+    try {
+      const result = await translateWithOllama(LINES);
+
+      expect(result).toEqual([
+        { line: 0, text: "译文0" },
+        { line: 1, text: "译文1" },
+      ]);
+    } finally {
+      await ollama.close();
+    }
+  });
+
+  test("占位文案本地化：围栏套着整段引号时，两个词都解析出来", async () => {
+    const ollama = await startOllama(() => ({
+      body: JSON.stringify({ response: '```\n"1|Translating\n2|Translation failed"\n```' }),
+    }));
+    __setConfigValue("vstranslate.ollamaEndpoint", ollama.url);
+
+    try {
+      const result = await requestUiLabels([
+        { line: 1, text: "Translating" },
+        { line: 2, text: "Translation failed" },
+      ]);
+
+      // 两个词都解析出来 —— 少一个就整对回退写死的中文。
+      expect(result).toEqual([
+        { line: 1, text: "Translating" },
+        { line: 2, text: "Translation failed" },
+      ]);
     } finally {
       await ollama.close();
     }

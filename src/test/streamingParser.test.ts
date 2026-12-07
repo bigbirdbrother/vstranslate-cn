@@ -42,6 +42,7 @@ describe("streaming translation parser", () => {
     { name: "quotes around the whole response", text: '"1|第一行\n2|第二行"' },
     { name: "Chinese quotes around the whole response", text: "“1|第一行\n2|第二行”" },
     { name: "Chinese quotes around a single line", text: "“1|第一行”" },
+    { name: "corner brackets around the whole response", text: "「1|第一行\n2|第二行」" },
     { name: "a code fence", text: "```text\n1|第一行\n```" },
   ];
 

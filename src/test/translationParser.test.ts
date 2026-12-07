@@ -65,6 +65,17 @@ describe("parseTranslationResponse", () => {
     ]);
   });
 
+  it("unwraps a response wrapped in corner brackets", () => {
+    expect(parseTranslationResponse("「1|第一行\n2|第二行」")).toEqual([
+      { line: 1, text: "第一行" },
+      { line: 2, text: "第二行" },
+    ]);
+    expect(parseTranslationResponse("『1|第一行\n2|第二行』")).toEqual([
+      { line: 1, text: "第一行" },
+      { line: 2, text: "第二行" },
+    ]);
+  });
+
   it("keeps the closing quote of a wrapped response off the last line only", () => {
     expect(parseTranslationResponse('"1|第一行\n2|他说"你好"\n3|第三行"')).toEqual([
       { line: 1, text: "第一行" },

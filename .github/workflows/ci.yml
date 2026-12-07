@@ -10,6 +10,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # tracker 检查要读 issue 正文；默认的只读内容权限不够。
+      issues: read
 
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +29,11 @@ jobs:
 
       - name: Terminology check (glossary banned words)
         run: npm run lint:terms
+
+      - name: Terminology check (issue bodies)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: npm run lint:terms:tracker
 
       - name: Lint
         run: npm run lint

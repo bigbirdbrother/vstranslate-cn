@@ -30,7 +30,7 @@ git branch -D ticket/<ticket-number>-<branch-name>
 
 ## Why the details look the way they do
 
-Three things went wrong when this was done by hand, and the script exists so
+Four things went wrong when this was done by hand, and the script exists so
 they cannot go wrong again:
 
 - **`node_modules` was missing.** A fresh worktree has no dependencies. The
@@ -42,3 +42,9 @@ they cannot go wrong again:
   cannot be created while `feat/auto-translate` exists — `git` reports
   "cannot lock ref". Ticket branches therefore use the `ticket/` prefix,
   which no long-lived branch uses.
+- **The worktree landed on the wrong branch.** `git worktree add -b <new>
+  <path> master` does not always create `<new>`: when the clone has no local
+  `master`, git treats `master` as a remote branch, creates a local `master`
+  and puts the worktree on *it* — the `-b` branch never appears. The script
+  therefore resolves the base commit to a SHA first (a SHA has no remote
+  ambiguity) and verifies the worktree's branch afterwards.

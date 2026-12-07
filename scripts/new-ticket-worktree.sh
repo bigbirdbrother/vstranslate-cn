@@ -64,7 +64,27 @@ if [ -e "$worktree_dir" ]; then
   exit 1
 fi
 
-git worktree add -b "$branch" "$worktree_dir" master
+# The base commit is resolved to a SHA on purpose. Passing the name "master"
+# to `git worktree add` makes git treat it as a remote branch and create a
+# local "master" instead of the branch given with -b — the worktree then lands
+# on the wrong branch. A SHA has no such ambiguity.
+base_commit="$(git rev-parse --verify 'master^{commit}' 2>/dev/null || true)"
+if [ -z "$base_commit" ]; then
+  base_commit="$(git rev-parse --verify 'origin/master^{commit}' 2>/dev/null || true)"
+fi
+if [ -z "$base_commit" ]; then
+  echo "error: no base commit found (neither 'master' nor 'origin/master')" >&2
+  exit 1
+fi
+
+git worktree add -b "$branch" "$worktree_dir" "$base_commit"
+
+# The worktree must be on the branch the script announced.
+actual_branch="$(git -C "$worktree_dir" rev-parse --abbrev-ref HEAD)"
+if [ "$actual_branch" != "$branch" ]; then
+  echo "error: the worktree is on '${actual_branch}', expected '${branch}'" >&2
+  exit 1
+fi
 
 # `node_modules` is a symlink here, so the .gitignore entry must match a
 # symlink — `node_modules` without a trailing slash, not `node_modules/`.

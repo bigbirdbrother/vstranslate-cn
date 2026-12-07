@@ -59,8 +59,6 @@ interface RunContext {
   cacheEpoch: number;
   /** 派发时的行内容快照 —— 在途结果回来时用它校验这一行是否还是派发时的内容。 */
   contentSnapshot: Map<number, string>;
-  /** 本次运行还没派发出去的行 —— 派发一个请求单元就移走它的行。 */
-  undispatched: Set<number>;
 }
 
 /**
@@ -121,11 +119,6 @@ export class AutoTranslateController {
    */
   private readonly runAborts = new Map<string, AbortController>();
   /**
-   * 每个文档还没派发出去的行：运行被取消时，这些行的占位会被撤掉 ——
-   * 没有译文会替换它们，占位不能一直悬着。
-   */
-  private readonly undispatchedLines = new Map<string, Set<number>>();
-  /**
    * 翻译缓存的世代：模型、endpoint 或提示词变了就加一。
    *
    * 在途的译文是按旧配置算出来的 —— 翻译条件变了之后它们不能再写进
@@ -168,10 +161,11 @@ export class AutoTranslateController {
         this.closedUris.delete(nextUri);
       }
       if (this.activeUri !== undefined && this.activeUri !== nextUri) {
-        // 切换标签页：取消上一个文件未派发的请求单元（已在途的请求让它跑完），
-        // 并撤掉那些不会再有译文的行的占位。
+        // 切换标签页：取消上一个文件的运行（在途的流被打断），
+        // 并撤掉那些不会再有译文的行的占位 —— 被中止的在途行与还没派发的行
+        // 都等不到译文了，占位不能一直悬着。
         this.cancelRun(this.activeUri);
-        this.withdrawUndispatchedPlaceholders(this.activeUri);
+        this.withdrawPendingPlaceholders(this.activeUri);
       }
       this.activeUri = nextUri;
       this.schedule(doc);
@@ -306,11 +300,6 @@ export class AutoTranslateController {
       if (pending.length === 0) { continue; }
       requestUnits.push({ index: unit.index, lines: pending });
     }
-    // 还没派发出去的行：运行被取消时撤掉它们的占位（不会有译文来替换）。
-    const undispatched = new Set(
-      requestUnits.flatMap((unit) => unit.lines.map((line) => line.line))
-    );
-    this.undispatchedLines.set(doc.uri, undispatched);
     if (requestUnits.length === 0) { return; }
 
     await this.runQueue(doc, requestUnits, state, settings, {
@@ -319,7 +308,6 @@ export class AutoTranslateController {
       abort,
       cacheEpoch: this.cacheEpoch,
       contentSnapshot,
-      undispatched,
     });
   }
 
@@ -380,10 +368,6 @@ export class AutoTranslateController {
 
     /** Dispatches one request unit into a free concurrency slot. */
     const dispatch = (unit: AutoTranslateRequestUnit): void => {
-      // 这一单元已经派发出去：它的行不再是「未派发行」。
-      for (const line of unit.lines) {
-        run.undispatched.delete(line.line);
-      }
       const task = this.translateUnit(unit, doc, state, settings, run)
         .then((outcome) => { handleOutcome(unit, outcome); })
         .catch((err) => {
@@ -497,25 +481,18 @@ export class AutoTranslateController {
   }
 
   /**
-   * 撤掉某个文件还没派发出去的行上的「翻译中占位」。
+   * 撤掉某个文件还在等待译文的行上的「翻译中占位」。
    *
    * 运行被取消后，这些行不会再有译文 —— 占位不能一直悬着，
-   * 否则用户看到的就是「永远翻译中」。已经在途的请求单元不受影响：
-   * 它们回来时照常替换自己的占位。
+   * 否则用户看到的就是「永远翻译中」。已经收到译文的行保留译文；
+   * 取消之后才到达的译文只写进翻译缓存，不再贴回编辑器（中止的流停止渲染）。
    */
-  private withdrawUndispatchedPlaceholders(uri: string): void {
-    const undispatched = this.undispatchedLines.get(uri);
-    if (!undispatched) { return; }
-    const lines = [...undispatched];
-    undispatched.clear();
-    if (lines.length === 0) { return; }
-
+  private withdrawPendingPlaceholders(uri: string): void {
     const state = this.overlayStates.get(uri);
     if (!state) { return; }
     let changed = false;
-    for (const line of lines) {
-      const overlay = state.get(line);
-      if (overlay?.kind === "translating") {
+    for (const [line, overlay] of [...state]) {
+      if (overlay.kind === "translating") {
         state.delete(line);
         changed = true;
       }
@@ -927,14 +904,13 @@ export class AutoTranslateController {
   }
 
   /**
-   * 清掉某个文档的浮层状态与未派发行的记录。
+   * 清掉某个文档的浮层状态。
    *
    * 文档视图本身要不要一起忘掉，由调用方决定（关闭自动翻译时忘掉，
    * 翻译条件变了时留着）。
    */
   private forgetDocument(uri: string): void {
     this.overlayStates.delete(uri);
-    this.undispatchedLines.delete(uri);
   }
 
   /**

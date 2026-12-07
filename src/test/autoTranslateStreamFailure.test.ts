@@ -551,13 +551,11 @@ describe("自动翻译 — 取消在途的流", () => {
     events.activeHandler!(fakeDocument(DOC_B));
     await flush();
 
-    // 取消不是失败：没产出的行仍然不是翻译失败。
-    expect(lastOverlayAt(world, DOC_A, 0)).toMatchObject({
-      line: 0, kind: "translating",
-    });
-    expect(lastOverlayAt(world, DOC_A, 1)).toMatchObject({
-      line: 1, kind: "translating",
-    });
+    // 取消不是失败：被取消的行没有变成翻译失败，也不再停在「翻译中」上 ——
+    // 流已经被中止，不会再有译文来替换它，占位被撤掉。
+    expect(lastOverlayAt(world, DOC_A, 0)).toBeUndefined();
+    expect(lastOverlayAt(world, DOC_A, 1)).toBeUndefined();
+    expect(everRendered(world, DOC_A, "翻译失败")).toBe(false);
 
     await controller.whenIdle();
   });

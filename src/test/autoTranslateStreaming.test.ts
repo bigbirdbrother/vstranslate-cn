@@ -401,13 +401,48 @@ describe("自动翻译 — 取消在途的流", () => {
     // 在途的流被中止。
     expect(world.signals[0].aborted).toBe(true);
 
-    // 取消不是失败：没产出的行仍是翻译中占位，不是翻译失败。
+    // 取消不是失败：被中止的行既没有变成翻译失败，也不再停在「翻译中」上 ——
+    // 流已经被中止，不会再有译文来替换它，占位被撤掉。
+    expect(lastOverlayAt(world, DOC_A, 0)).toBeUndefined();
+    expect(lastOverlayAt(world, DOC_A, 1)).toBeUndefined();
+    expect(
+      world.rendered
+        .filter((r) => r.uri === DOC_A)
+        .flatMap((r) => r.overlays)
+        .filter((o) => o.kind === "error")
+    ).toEqual([]);
+
+    // 新文件 B 的请求照常进行：放完它的两行。
+    world.stepper.step();
+    world.stepper.step();
+    await controller.whenIdle();
+  });
+
+  test("切换标签页后已经收到译文的行保留译文，被中止的行撤掉占位", async () => {
+    const world = new FakeWorld();
+    const events = new FakeEvents();
+    events.activeDocument = fakeDocument(DOC_A);
+
+    const controller = start(world, events, new FakeCache());
+    await flush();
+
+    // 放行第一行：它拿到译文并贴到编辑器上。
+    world.stepper.step();
+    await flush();
     expect(lastOverlayAt(world, DOC_A, 0)).toEqual({
-      line: 0, text: "翻译中", kind: "translating",
+      line: 0, text: "译文0", kind: "translation",
     });
-    expect(lastOverlayAt(world, DOC_A, 1)).toEqual({
-      line: 1, text: "翻译中", kind: "translating",
+
+    // 切到另一个文件：上一个文件的运行被取消，在途的流被打断。
+    events.handler!(fakeDocument(DOC_B));
+    await flush();
+
+    // 已经收到译文的行保留译文。
+    expect(lastOverlayAt(world, DOC_A, 0)).toEqual({
+      line: 0, text: "译文0", kind: "translation",
     });
+    // 还没收到译文的行等不到译文了：占位被撤掉，不是翻译失败。
+    expect(lastOverlayAt(world, DOC_A, 1)).toBeUndefined();
 
     // 新文件 B 的请求照常进行：放完它的两行。
     world.stepper.step();

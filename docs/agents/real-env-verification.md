@@ -110,7 +110,7 @@ git checkout -- src/translationParser.ts src/autoTranslate/controller.ts
 `vstranslate-cn-0.7.0-new.vsix` 就靠这个分）：
 
 ```bash
-grep -c withdrawPendingPlaceholders ~/.trae-cn/extensions/bigbirdbrother.vstranslate-cn-0.7.0/out/autoTranslate/controller.js
+grep -c withdrawTranslatingPlaceholders ~/.trae-cn/extensions/bigbirdbrother.vstranslate-cn-0.7.0/out/autoTranslate/controller.js
 ```
 
 新包 ≥1，旧包 0。装完要**重载窗口**。

@@ -94,6 +94,11 @@ export function createStreamingTranslationParser(): StreamingTranslationParser {
         if (translation) { result.push(translation); }
       }
 
+      // A response wrapped in one pair of quotes holds its last line back
+      // until the response ends — that is where the closing quote shows up.
+      const last = lineParser.flush();
+      if (last) { result.push(last); }
+
       return result;
     },
   };

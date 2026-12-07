@@ -16,20 +16,10 @@
 
 import { extractCommentLines, opensUnclosedBlock } from "../commentParser";
 import type { CommentSyntax, DocLike } from "../commentParser";
+import type { AutoTranslateLine, AutoTranslateRequestUnit } from "./types";
 
 /** 一个连续段里最多放多少行（超出就从段首再切）。 */
 export const COMMENT_SEGMENT_MAX_LINES = 15;
-
-/** 一个请求单元：一次翻译请求要送进去的注释行。 */
-export interface CommentRequestUnit {
-  lines: { line: number; text: string }[];
-}
-
-/** 一行注释（行号 + 文本）。 */
-interface KeptLine {
-  line: number;
-  text: string;
-}
 
 /**
  * 按注释语义把文档切成请求单元。
@@ -40,11 +30,11 @@ export function extractCommentRequestUnits(
   doc: DocLike,
   syntax: CommentSyntax,
   maxLines: number = COMMENT_SEGMENT_MAX_LINES
-): CommentRequestUnit[] {
+): AutoTranslateRequestUnit[] {
   const limit = Math.max(1, Math.trunc(maxLines) || 1);
 
   // 被保留的行：文本与手动翻译用的完全一致（同一个提取函数）。
-  const kept: KeptLine[] = extractCommentLines(doc, syntax).map((line) => ({
+  const kept: AutoTranslateLine[] = extractCommentLines(doc, syntax).map((line) => ({
     line: line.line,
     text: line.text,
   }));
@@ -52,15 +42,15 @@ export function extractCommentRequestUnits(
   // 结构扫描：哪些源码行属于同一个多行块注释。
   const blockOfLine = scanBlockIds(doc, syntax.block);
 
-  const units: CommentRequestUnit[] = [];
+  const units: AutoTranslateRequestUnit[] = [];
   /** 多行块注释里的行，按块 id 分组（不同块之间不合并）。 */
-  const blockLines = new Map<number, KeptLine[]>();
+  const blockLines = new Map<number, AutoTranslateLine[]>();
 
   for (const line of kept) {
     const blockId = blockOfLine.get(line.line);
     if (blockId === undefined) {
       // 行注释与单行块注释：一行一个请求单元。
-      units.push({ lines: [line] });
+      units.push({ index: units.length, lines: [line] });
       continue;
     }
     const group = blockLines.get(blockId) ?? [];
@@ -71,13 +61,14 @@ export function extractCommentRequestUnits(
   for (const group of blockLines.values()) {
     for (const segment of splitAtDiscardedLines(group)) {
       for (const part of splitByLimit(segment, limit)) {
-        units.push({ lines: part });
+        units.push({ index: units.length, lines: part });
       }
     }
   }
 
   units.sort((a, b) => a.lines[0].line - b.lines[0].line);
-  return units;
+  // 排序之后单元序号要重排 —— 日志里报的序号得跟派发顺序一致。
+  return units.map((unit, index) => ({ index, lines: unit.lines }));
 }
 
 /**
@@ -120,10 +111,10 @@ function scanBlockIds(
  *
  * 行号差大于 1 说明中间夹着被丢弃的行（内容为空的注释行）—— 那里是切点。
  */
-function splitAtDiscardedLines(lines: KeptLine[]): KeptLine[][] {
+function splitAtDiscardedLines(lines: AutoTranslateLine[]): AutoTranslateLine[][] {
   const sorted = [...lines].sort((a, b) => a.line - b.line);
-  const segments: KeptLine[][] = [];
-  let current: KeptLine[] = [];
+  const segments: AutoTranslateLine[][] = [];
+  let current: AutoTranslateLine[] = [];
 
   for (const line of sorted) {
     const previous = current[current.length - 1];
@@ -139,8 +130,8 @@ function splitAtDiscardedLines(lines: KeptLine[]): KeptLine[][] {
 }
 
 /** 从段首起每 limit 行切一段，最后一段可能更短。 */
-function splitByLimit(lines: KeptLine[], limit: number): KeptLine[][] {
-  const parts: KeptLine[][] = [];
+function splitByLimit(lines: AutoTranslateLine[], limit: number): AutoTranslateLine[][] {
+  const parts: AutoTranslateLine[][] = [];
   for (let i = 0; i < lines.length; i += limit) {
     parts.push(lines.slice(i, i + limit));
   }

@@ -637,7 +637,7 @@ export class AutoTranslateController {
         return { status: "ok" };
       }
       const error = errorMessage(err);
-      this.markMissingFailed(unit, state, settings, received, error);
+      this.markUnitFailed(unit, state, settings, error, received);
       this.render(doc);
       if (err instanceof OllamaConnectionError) {
         return { status: "aborted", error };
@@ -661,7 +661,7 @@ export class AutoTranslateController {
     // 这一单元里没收到译文的行不能一直停在「翻译中占位」上：它们变成失败占位。
     const missing = unit.lines.filter((line) => !received.has(line.line));
     if (missing.length > 0) {
-      this.markMissingFailed(unit, state, settings, received, "响应中没有该行的译文");
+      this.markUnitFailed(unit, state, settings, "响应中没有该行的译文", received);
       this.render(doc);
     }
     return { status: "ok" };
@@ -719,13 +719,16 @@ export class AutoTranslateController {
 
   /**
    * 把请求单元里还没收到译文的行标成「翻译失败」。
+   *
+   * `received` 是已经收到译文的行 —— 空集合意味着这个单元一行都没译出来，
+   * 整单元都变成失败占位。
    */
-  private markMissingFailed(
+  private markUnitFailed(
     unit: AutoTranslateRequestUnit,
     state: Map<number, AutoTranslateOverlay>,
     settings: AutoTranslateSettings,
-    received: Set<number>,
-    error: string
+    error: string,
+    received: Set<number> = new Set()
   ): void {
     for (const line of unit.lines) {
       if (received.has(line.line)) { continue; }
@@ -773,23 +776,6 @@ export class AutoTranslateController {
     if (dispatched === undefined) { return false; }
     const current = this.currentLineText(doc, line);
     return current !== undefined && current === dispatched;
-  }
-
-  /** Turns every line of a request unit into a failed placeholder. */
-  private markUnitFailed(
-    unit: AutoTranslateRequestUnit,
-    state: Map<number, AutoTranslateOverlay>,
-    settings: AutoTranslateSettings,
-    error: string
-  ): void {
-    for (const line of unit.lines) {
-      state.set(line.line, {
-        line: line.line,
-        text: settings.failedText,
-        kind: "error",
-        error,
-      });
-    }
   }
 
   /**

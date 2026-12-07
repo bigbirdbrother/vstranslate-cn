@@ -17,10 +17,7 @@ export function createCommentExtractor(): LineExtractor {
   return {
     async extract(doc: AutoTranslateDocument): Promise<AutoTranslateRequestUnit[]> {
       const syntax = await getCommentSyntax(doc.languageId);
-      return extractCommentRequestUnits(doc, syntax).map((unit, index) => ({
-        index,
-        lines: unit.lines,
-      }));
+      return extractCommentRequestUnits(doc, syntax);
     },
   };
 }

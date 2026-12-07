@@ -51,6 +51,41 @@ describe("parseTranslationResponse", () => {
       { line: 1, text: '他说：“你好”' },
     ]);
   });
+
+  it("unwraps a response wrapped in Chinese quotes without eating the text quotes", () => {
+    expect(parseTranslationResponse("“1|他说：“你好”\n2|第二行”")).toEqual([
+      { line: 1, text: "他说：“你好”" },
+      { line: 2, text: "第二行" },
+    ]);
+  });
+
+  it("unwraps a single line wrapped in Chinese quotes", () => {
+    expect(parseTranslationResponse("“1|第一行”")).toEqual([
+      { line: 1, text: "第一行" },
+    ]);
+  });
+
+  it("keeps the closing quote of a wrapped response off the last line only", () => {
+    expect(parseTranslationResponse('"1|第一行\n2|他说"你好"\n3|第三行"')).toEqual([
+      { line: 1, text: "第一行" },
+      { line: 2, text: '他说"你好"' },
+      { line: 3, text: "第三行" },
+    ]);
+  });
+
+  it("does not drop a line whose number carries an extra quote", () => {
+    // 号码前多一个引号时，旧实现会丢掉整行 —— 票 #20 要求不丢行。
+    expect(parseTranslationResponse('"1|第一行')).toEqual([
+      { line: 1, text: "第一行" },
+    ]);
+    expect(parseTranslationResponse("“1|第一行")).toEqual([
+      { line: 1, text: "第一行" },
+    ]);
+    expect(parseTranslationResponse('"1|第一行\n2|第二行')).toEqual([
+      { line: 1, text: "第一行" },
+      { line: 2, text: "第二行" },
+    ]);
+  });
 });
 
 describe("parseTranslationLine", () => {
@@ -86,8 +121,18 @@ describe("createTranslationResponseParser", () => {
 
   it("unwraps a response that is wrapped in one pair of quotes", () => {
     const parser = createTranslationResponseParser();
-    expect(parser.push('"1|第一行')).toEqual({ line: 1, text: "第一行" });
-    expect(parser.push('2|第二行"')).toEqual({ line: 2, text: "第二行" });
+    // 整段包裹时，最后一行要等下一行来了才知道它带着收引号 ——
+    // 所以这一行先留着，下一行来了才交出去。
+    expect(parser.push('"1|第一行')).toBeUndefined();
+    expect(parser.push('2|第二行"')).toEqual({ line: 1, text: "第一行" });
+    expect(parser.flush()).toEqual({ line: 2, text: "第二行" });
+  });
+
+  it("unwraps a response wrapped in Chinese quotes without eating the text quotes", () => {
+    const parser = createTranslationResponseParser();
+    expect(parser.push("“1|他说：“你好”")).toBeUndefined();
+    expect(parser.push("2|第二行”")).toEqual({ line: 1, text: "他说：“你好”" });
+    expect(parser.flush()).toEqual({ line: 2, text: "第二行" });
   });
 
   it("skips blank lines and lines without a number", () => {
@@ -100,8 +145,9 @@ describe("createTranslationResponseParser", () => {
   it("ignores code fences without deciding how the response is quoted", () => {
     const parser = createTranslationResponseParser();
     expect(parser.push("```text")).toBeUndefined();
-    expect(parser.push('"1|第一行')).toEqual({ line: 1, text: "第一行" });
-    expect(parser.push('2|第二行"')).toEqual({ line: 2, text: "第二行" });
+    expect(parser.push('"1|第一行')).toBeUndefined();
+    expect(parser.push('2|第二行"')).toEqual({ line: 1, text: "第一行" });
+    expect(parser.flush()).toEqual({ line: 2, text: "第二行" });
   });
 });
 

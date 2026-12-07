@@ -83,9 +83,16 @@ export function parseTranslationLine(rawLine: string): LineTranslation | undefin
  * quotes ("1|…\n2|…") — then the opening quote sits on the first line and the
  * closing quote on the last one. Only a parser that remembers the pair can
  * tell that apart from quotes around single lines ("1|…"\n"2|…").
+ *
+ * The closing quote of a wrapped answer can only be recognised on the last
+ * line, so a wrapped answer holds that line back until the next one arrives
+ * (`flush` releases it).
  */
 export interface TranslationResponseParser {
+  /** Feeds one line of the response; returns the translation it completes. */
   push(rawLine: string): LineTranslation | undefined;
+  /** Ends the response; returns the translation that was still held back. */
+  flush(): LineTranslation | undefined;
 }
 
 // A code fence line carries no translation, but it must not decide how the
@@ -94,12 +101,16 @@ function isCodeFenceLine(line: string): boolean {
   return line.startsWith("```");
 }
 
-// Detects whether the whole response is wrapped in one pair of quotes. A line
-// that opens and closes its own quotes is a quoted line, not a wrapper.
+// Detects whether the whole response is wrapped in one pair of quotes.
+//
+// A line that opens and closes its own quotes is a quoted line, not a
+// wrapper — but only for the symmetric pairs: with "…" the closing quote of
+// the wrapper looks exactly like the closing quote of the text, so the pair
+// is only settled on the last line (see `flush`).
 function detectResponseWrapper(line: string): { open: string; close: string } | undefined {
   for (const [open, close] of QUOTE_PAIRS) {
     if (!line.startsWith(open)) { continue; }
-    if (line.length > 1 && line.endsWith(close)) { return undefined; }
+    if (open === close && line.length > 1 && line.endsWith(close)) { return undefined; }
     return { open, close };
   }
   return undefined;
@@ -109,6 +120,19 @@ export function createTranslationResponseParser(): TranslationResponseParser {
   let wrapper: { open: string; close: string } | undefined;
   let decided = false;
   let openingQuoteTaken = false;
+  /** 整段包裹时，最后一行要等下一行到来才知道它是不是最后一行。 */
+  let held: LineTranslation | undefined;
+
+  /**
+   * 整段包裹的收引号在响应的最后一个字符上 —— 只有最后一行会带着它。
+   */
+  const withoutClosingQuote = (translation: LineTranslation): LineTranslation | undefined => {
+    if (!wrapper) { return translation; }
+    if (!translation.text.endsWith(wrapper.close)) { return translation; }
+    const text = translation.text.slice(0, translation.text.length - wrapper.close.length).trim();
+    if (!text) { return undefined; }
+    return { line: translation.line, text };
+  };
 
   return {
     push(rawLine: string): LineTranslation | undefined {
@@ -128,17 +152,20 @@ export function createTranslationResponseParser(): TranslationResponseParser {
       }
 
       const translation = parseTranslationLine(content);
-      if (!translation) { return undefined; }
+      if (!wrapper) { return translation; }
 
-      // The closing quote of a wrapped response only shows up on the last
-      // line, so it is stripped from the text of the line that carries it.
-      if (wrapper && translation.text.endsWith(wrapper.close)) {
-        const text = translation.text.slice(0, translation.text.length - wrapper.close.length).trim();
-        if (!text) { return undefined; }
-        return { line: translation.line, text };
-      }
+      // 整段包裹：这一行先留着 —— 下一行来了才知道它是不是最后一行，
+      // 也就才知道它带的是不是整段包裹的收引号。
+      const previous = held;
+      held = translation;
+      return previous;
+    },
 
-      return translation;
+    flush(): LineTranslation | undefined {
+      const last = held;
+      held = undefined;
+      if (!last) { return undefined; }
+      return withoutClosingQuote(last);
     },
   };
 }
@@ -156,6 +183,10 @@ export function parseTranslationResponse(raw: string): LineTranslation[] {
     const translation = parser.push(rawLine);
     if (translation) { result.push(translation); }
   }
+
+  // 整段包裹的响应把最后一行留在解析器里 —— 冲刷它。
+  const last = parser.flush();
+  if (last) { result.push(last); }
 
   return result;
 }

@@ -129,23 +129,74 @@ export function buildUiLabelPrompt(words: { line: number; text: string }[]): str
   return buildPrompt(UI_LABEL_PROMPT, words);
 }
 
-function callOllama(
+/** 一次 Ollama 请求的地址、请求体与请求头。 */
+interface OllamaRequestPlan {
+  /** 请求体。 */
+  body: string;
+  /** 传给 http.request 的参数。 */
+  options: {
+    hostname: string;
+    port: string | number;
+    path: string;
+    method: string;
+    headers: Record<string, string>;
+  };
+  /** 端点是不是 https。 */
+  isHttps: boolean;
+}
+
+/**
+ * 准备一次 Ollama 请求。
+ *
+ * 批量路径与流式路径的请求只差一个 stream 标志 —— 其余（地址、请求体、
+ * 请求头、鉴权）都从这里拿一份，两条路径不会因为各改各的就漂移。
+ */
+function planRequest(
   config: OllamaConfig,
   promptText: string,
-  signal?: AbortSignal
-): Promise<string> {
-  const url = `${config.endpoint}/api/generate`;
+  stream: boolean
+): OllamaRequestPlan {
+  const parsedUrl = new URL(`${config.endpoint}/api/generate`);
+  const isHttps = parsedUrl.protocol === "https:";
 
   const body = JSON.stringify({
     model: config.model,
     prompt: promptText,
-    stream: false,
+    stream,
     // Keep sampling deterministic: with the default temperature the model
     // randomly switches output formatting, which looked like flaky failures.
     options: { temperature: 0 },
   });
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(body).toString(),
+  };
+  if (config.apiKey) {
+    headers["Authorization"] = `Bearer ${config.apiKey}`;
+  }
+
   log(`Prompt:\n${promptText}`);
+
+  return {
+    body,
+    isHttps,
+    options: {
+      hostname: parsedUrl.hostname,
+      port: parsedUrl.port || (isHttps ? 443 : 80),
+      path: parsedUrl.pathname,
+      method: "POST",
+      headers,
+    },
+  };
+}
+
+function callOllama(
+  config: OllamaConfig,
+  promptText: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const plan = planRequest(config, promptText, false);
 
   // 已经中止了：不再发这个请求。
   if (signal?.aborted) {
@@ -153,18 +204,7 @@ function callOllama(
   }
 
   return new Promise((resolve, reject) => {
-    const parsedUrl = new URL(url);
-    const isHttps = parsedUrl.protocol === "https:";
-    const transport = isHttps ? https : http;
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Content-Length": Buffer.byteLength(body).toString(),
-    };
-
-    if (config.apiKey) {
-      headers["Authorization"] = `Bearer ${config.apiKey}`;
-    }
+    const transport = plan.isHttps ? https : http;
 
     let onAbort: (() => void) | undefined;
 
@@ -187,35 +227,26 @@ function callOllama(
       reject(err);
     };
 
-    const req = transport.request(
-      {
-        hostname: parsedUrl.hostname,
-        port: parsedUrl.port || (isHttps ? 443 : 80),
-        path: parsedUrl.pathname,
-        method: "POST",
-        headers,
-      },
-      (res) => {
-        let data = "";
-        res.on("data", (chunk) => (data += chunk));
-        res.on("end", () => {
-          if (res.statusCode && res.statusCode >= 400) {
-            log(`HTTP ${res.statusCode}: ${data}`);
-            rejectOnce(new Error(`Ollama API error ${res.statusCode}: ${data}`));
-            return;
-          }
-          try {
-            const parsed = JSON.parse(data);
-            const response: string = parsed.response ?? "";
-            log(`Raw response:\n${response}`);
-            resolveOnce(response);
-          } catch {
-            log(`Invalid JSON from Ollama: ${data}`);
-            rejectOnce(new Error(`Failed to parse Ollama response: ${data}`));
-          }
-        });
-      }
-    );
+    const req = transport.request(plan.options, (res) => {
+      let data = "";
+      res.on("data", (chunk) => (data += chunk));
+      res.on("end", () => {
+        if (res.statusCode && res.statusCode >= 400) {
+          log(`HTTP ${res.statusCode}: ${data}`);
+          rejectOnce(new Error(`Ollama API error ${res.statusCode}: ${data}`));
+          return;
+        }
+        try {
+          const parsed = JSON.parse(data);
+          const response: string = parsed.response ?? "";
+          log(`Raw response:\n${response}`);
+          resolveOnce(response);
+        } catch {
+          log(`Invalid JSON from Ollama: ${data}`);
+          rejectOnce(new Error(`Failed to parse Ollama response: ${data}`));
+        }
+      });
+    });
 
     req.on("error", (err) => {
       // 中止导致的错误不算连接失败：调用方自己知道它中止了。
@@ -240,7 +271,7 @@ function callOllama(
       signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    req.write(body);
+    req.write(plan.body);
     req.end();
   });
 }
@@ -260,11 +291,11 @@ function pickTranslation(
 }
 
 /**
- * 逐行补译：给流里没有收到译文的行各发一次非流式请求。
+ * 逐行补译：给没有收到译文的行各发一次非流式请求。
  *
  * 小模型偶尔把相邻的几行并成一行（句子跨行时很常见），于是有些行
- * 没有译文。这些行逐个重试一次 —— 结果和流式结果一样从这里产出，
- * 控制器看不出区别。
+ * 没有译文。这些行逐个重试一次 —— 批量路径把结果收进数组，流式路径
+ * 把结果照样产出给控制器，控制器看不出区别。
  *
  * 补译失败只记日志：那一行最后由控制器按常规标成「翻译失败」。
  */
@@ -272,7 +303,7 @@ async function* retryMissingLines(
   config: OllamaConfig,
   lines: { line: number; text: string }[],
   received: Set<number>,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): AsyncGenerator<LineTranslation> {
   const missing = lines.filter((l) => !received.has(l.line));
   if (missing.length === 0) { return; }
@@ -280,7 +311,7 @@ async function* retryMissingLines(
   log(`Missing translations for ${missing.length} line(s); retrying individually`);
   for (const line of missing) {
     // 中止之后不再补译。
-    if (signal.aborted) { return; }
+    if (signal?.aborted) { return; }
     try {
       const retryResponse = await callOllama(
         config,
@@ -294,7 +325,7 @@ async function* retryMissingLines(
         yield hit;
       }
     } catch (err) {
-      if (signal.aborted) { return; }
+      if (signal?.aborted) { return; }
       // 补译失败只记日志 —— 这一行最后由控制器按常规标成「翻译失败」。
       log(`Retry for line ${line.line} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -307,23 +338,17 @@ export async function translateWithOllama(lines: { line: number; text: string }[
 
   const response = await callOllama(config, buildPrompt(config.prompt, lines));
   const result = parseTranslationResponse(response);
+  const received = new Set(result.map((r) => r.line));
 
   // Small models sometimes merge consecutive lines into one numbered line
   // (e.g. when a sentence spans two comment lines), leaving some source lines
-  // without a translation. Retry those lines one at a time.
-  const missing = lines.filter((l) => !result.some((r) => r.line === l.line));
-  if (missing.length > 0) {
-    log(`Missing translations for ${missing.length} line(s); retrying individually`);
-    for (const line of missing) {
-      try {
-        const retryResponse = await callOllama(config, buildPrompt(config.prompt, [line]));
-        const parsed = parseTranslationResponse(retryResponse);
-        const hit = pickTranslation(parsed, line.line);
-        if (hit) { result.push(hit); }
-      } catch (err) {
-        log(`Retry for line ${line.line} failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+  // without a translation. Retry those lines one at a time — 与流式路径共用
+  // 同一份补译实现。
+  const hadMissing = lines.some((l) => !received.has(l.line));
+  for await (const hit of retryMissingLines(config, lines, received)) {
+    result.push(hit);
+  }
+  if (hadMissing) {
     result.sort((a, b) => a.line - b.line);
   }
 
@@ -351,28 +376,9 @@ export async function* streamTranslations(
   const config = getOllamaConfig();
   log(`Request → model=${config.model} endpoint=${config.endpoint} lines=${lines.length}`);
 
-  const promptText = buildPrompt(config.prompt, lines);
-  const body = JSON.stringify({
-    model: config.model,
-    prompt: promptText,
-    stream: true,
-    // Keep sampling deterministic — same reason as in the batch path.
-    options: { temperature: 0 },
-  });
-  log(`Prompt:\n${promptText}`);
-
-  const url = `${config.endpoint}/api/generate`;
-  const parsedUrl = new URL(url);
-  const isHttps = parsedUrl.protocol === "https:";
-  const transport = isHttps ? https : http;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    "Content-Length": Buffer.byteLength(body).toString(),
-  };
-  if (config.apiKey) {
-    headers["Authorization"] = `Bearer ${config.apiKey}`;
-  }
+  // 与批量路径共用同一份请求准备 —— 只把 stream 打开。
+  const plan = planRequest(config, buildPrompt(config.prompt, lines), true);
+  const transport = plan.isHttps ? https : http;
 
   let removeAbortListener = (): void => { /* 没有监听器时什么都不做 */ };
   /** 流已经收完：之后的超时不再算失败。 */
@@ -385,27 +391,18 @@ export async function* streamTranslations(
 
   try {
     const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      const req = transport.request(
-        {
-          hostname: parsedUrl.hostname,
-          port: parsedUrl.port || (isHttps ? 443 : 80),
-          path: parsedUrl.pathname,
-          method: "POST",
-          headers,
-        },
-        (res) => {
-          if (res.statusCode && res.statusCode >= 400) {
-            let data = "";
-            res.on("data", (chunk) => (data += chunk));
-            res.on("end", () => {
-              log(`HTTP ${res.statusCode}: ${data}`);
-              reject(new Error(`Ollama API error ${res.statusCode}: ${data}`));
-            });
-            return;
-          }
-          resolve(res);
+      const req = transport.request(plan.options, (res) => {
+        if (res.statusCode && res.statusCode >= 400) {
+          let data = "";
+          res.on("data", (chunk) => (data += chunk));
+          res.on("end", () => {
+            log(`HTTP ${res.statusCode}: ${data}`);
+            reject(new Error(`Ollama API error ${res.statusCode}: ${data}`));
+          });
+          return;
         }
-      );
+        resolve(res);
+      });
 
       req.on("error", (err) => {
         log(`Connection failed: ${err.message}`);
@@ -431,7 +428,7 @@ export async function* streamTranslations(
       }
       removeAbortListener = (): void => { signal.removeEventListener("abort", onAbort); };
 
-      req.write(body);
+      req.write(plan.body);
       req.end();
     });
 

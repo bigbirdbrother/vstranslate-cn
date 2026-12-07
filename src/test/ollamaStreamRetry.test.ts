@@ -1,6 +1,6 @@
 import * as http from "http";
 import type { AddressInfo } from "net";
-import { streamTranslations } from "../ollamaClient";
+import { streamTranslations, translateWithOllama } from "../ollamaClient";
 import type { LineTranslation } from "../translationParser";
 import { __outputLines, __resetMock, __setConfigValue } from "./__mocks__/vscode";
 
@@ -186,6 +186,60 @@ describe("流式翻译 — 缺失行补译", () => {
       const rest = await collect(generator);
       expect(rest).toEqual([]);
       expect(ollama.requests).toHaveLength(1);
+    } finally {
+      await ollama.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 批量路径（手动翻译用的那条）
+// ---------------------------------------------------------------------------
+
+describe("批量翻译 — 与流式路径共用同一份请求", () => {
+  test("批量路径翻译所有行，缺失的行逐行补译", async () => {
+    const ollama = await startOllama((request, index) => {
+      if (index === 0) {
+        // 只有第 1 行 —— 第 0 行缺失。
+        return { body: JSON.stringify({ response: "1|译文1" }) };
+      }
+      // 补译请求：非流式，只送缺失的那一行。
+      return { body: JSON.stringify({ response: "0|补译译文0" }) };
+    });
+    __setConfigValue("vstranslate.ollamaEndpoint", ollama.url);
+
+    try {
+      const result = await translateWithOllama(LINES);
+
+      expect(result).toEqual([
+        { line: 0, text: "补译译文0" },
+        { line: 1, text: "译文1" },
+      ]);
+      expect(ollama.requests).toHaveLength(2);
+      expect(ollama.requests[0].stream).toBe(false);
+      expect(ollama.requests[1].prompt).toContain("0|注释0");
+      expect(ollama.requests[1].prompt).not.toContain("1|注释1");
+    } finally {
+      await ollama.close();
+    }
+  });
+
+  test("批量路径的补译失败只记日志，不抛错", async () => {
+    const ollama = await startOllama((request, index) => {
+      if (index === 0) {
+        return { body: JSON.stringify({ response: "1|译文1" }) };
+      }
+      return { status: 500, body: "boom" };
+    });
+    __setConfigValue("vstranslate.ollamaEndpoint", ollama.url);
+
+    try {
+      const result = await translateWithOllama(LINES);
+
+      expect(result).toEqual([{ line: 1, text: "译文1" }]);
+      expect(
+        __outputLines().some((line) => line.includes("Retry for line 0 failed"))
+      ).toBe(true);
     } finally {
       await ollama.close();
     }

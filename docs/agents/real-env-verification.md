@@ -18,8 +18,9 @@
 注意**不能**用 `ls -t <编辑器>/logs | head -1`：Trae CN 的日志目录下还有一个
 `aha_log` 条目，按时间排序时它会排在最前面，取到的不是会话目录。
 
-扩展宿主自己的日志在 `exthost/exthost.log`；每个扩展的输出通道日志在
-`exthost/output_logging_<时间戳>/` 下按扩展名分目录。
+扩展宿主自己的日志在 `exthost/exthost.log`；扩展的输出通道日志平铺在
+`exthost/output_logging_<时间戳>/` 下，文件名形如 `<数字>-<频道名>.log`
+（例如 `1-VSTranslate.log`）。VS Code 和 Trae CN 格式一致。
 
 **扩展自己的日志走输出通道**，不在 exthost.log 里 —— 命令 `VSTranslate: Show Logs`
 （`vstranslate.showLogs`）直接打开它。排查翻译问题先看这个通道。
@@ -29,7 +30,7 @@
 | 编辑器 | 目录 |
 |---|---|
 | VS Code | `~/.vscode/extensions/` |
-| Trae CN | 未核实（本机没有 `~/.trae/extensions`，Trae CN 的扩展目录未确认） |
+| Trae CN | `~/.trae-cn/extensions/`（核实于 2026-12-07） |
 
 本机 `~/.vscode/extensions/` 下没有安装本扩展的记录（核实于 2026-12-07）——
 真机验证走的是打包安装，见下。
@@ -68,8 +69,11 @@ A/B 对比（旧版本 vs 新版本）时，两个 vsix 不要互相覆盖安装
 
 错误占位上的 hover 有一个「View logs」链接，指向输出通道。
 
-## 未核实
+## Trae CN 下扩展的实际行为
 
-- Trae CN 的扩展安装目录（本机未确认）。
-- Trae CN 下本扩展的输出通道日志文件名是否与 VS Code 一致。
-- 在 Trae CN 里安装本扩展后的实际行为 —— 本轮真机验证是在 VS Code 里做的。
+- 扩展正常加载并注册命令（核实于 2026-12-07），`VSTranslate: Show Logs`
+  （`vstranslate.showLogs`）可用。
+- 输出通道日志文件名格式与 VS Code 一致：`output_logging_<时间戳>/` 下
+  `<数字>-VSTranslate.log`（见上）。
+- 本机已安装版本为 `bigbirdbrother.vstranslate-cn-0.6.2`，位于
+  `~/.trae-cn/extensions/`。同目录下还有 `0.6.1`（做 A/B 时不要同时装两个版本）。

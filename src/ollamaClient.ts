@@ -129,7 +129,11 @@ export function buildUiLabelPrompt(words: { line: number; text: string }[]): str
   return buildPrompt(UI_LABEL_PROMPT, words);
 }
 
-function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
+function callOllama(
+  config: OllamaConfig,
+  promptText: string,
+  signal?: AbortSignal
+): Promise<string> {
   const url = `${config.endpoint}/api/generate`;
 
   const body = JSON.stringify({
@@ -142,6 +146,11 @@ function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
   });
 
   log(`Prompt:\n${promptText}`);
+
+  // 已经中止了：不再发这个请求。
+  if (signal?.aborted) {
+    return Promise.reject(new Error("请求已中止"));
+  }
 
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
@@ -157,6 +166,27 @@ function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
       headers["Authorization"] = `Bearer ${config.apiKey}`;
     }
 
+    let onAbort: (() => void) | undefined;
+
+    /**
+     * 请求结束之后摘掉中止监听器。
+     *
+     * 一个运行里会发很多次请求（缺失行的逐行补译），监听器留着会越积越多。
+     */
+    const cleanup = (): void => {
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+    const resolveOnce = (value: string): void => {
+      cleanup();
+      resolve(value);
+    };
+    const rejectOnce = (err: unknown): void => {
+      cleanup();
+      reject(err);
+    };
+
     const req = transport.request(
       {
         hostname: parsedUrl.hostname,
@@ -171,37 +201,104 @@ function callOllama(config: OllamaConfig, promptText: string): Promise<string> {
         res.on("end", () => {
           if (res.statusCode && res.statusCode >= 400) {
             log(`HTTP ${res.statusCode}: ${data}`);
-            reject(new Error(`Ollama API error ${res.statusCode}: ${data}`));
+            rejectOnce(new Error(`Ollama API error ${res.statusCode}: ${data}`));
             return;
           }
           try {
             const parsed = JSON.parse(data);
             const response: string = parsed.response ?? "";
             log(`Raw response:\n${response}`);
-            resolve(response);
+            resolveOnce(response);
           } catch {
             log(`Invalid JSON from Ollama: ${data}`);
-            reject(new Error(`Failed to parse Ollama response: ${data}`));
+            rejectOnce(new Error(`Failed to parse Ollama response: ${data}`));
           }
         });
       }
     );
 
     req.on("error", (err) => {
+      // 中止导致的错误不算连接失败：调用方自己知道它中止了。
+      if (signal?.aborted) { return; }
       log(`Connection failed: ${err.message}`);
-      reject(new OllamaConnectionError(`Connection failed: ${err.message}`));
+      rejectOnce(new OllamaConnectionError(`Connection failed: ${err.message}`));
     });
     if (config.timeoutMs > 0) {
       req.setTimeout(config.timeoutMs, () => {
         log(`Request timed out after ${config.timeoutMs / 1000}s`);
         req.destroy();
-        reject(new Error(`Request timed out after ${config.timeoutMs / 1000}s. You can increase this in Settings under "VSTranslate: Ollama Timeout", or set it to -1 to disable the timeout.`));
+        rejectOnce(new Error(`Request timed out after ${config.timeoutMs / 1000}s. You can increase this in Settings under "VSTranslate: Ollama Timeout", or set it to -1 to disable the timeout.`));
       });
+    }
+
+    // 中止：中断请求，调用方不再等这个响应。
+    onAbort = (): void => {
+      rejectOnce(new Error("请求已中止"));
+      req.destroy();
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
     }
 
     req.write(body);
     req.end();
   });
+}
+
+/**
+ * 从一次单行请求的响应里挑出这一行的译文。
+ *
+ * 模型有时不照抄号码（只回一行时尤其常见），这时那一行的译文就是
+ * 响应里唯一的那一条。
+ */
+function pickTranslation(
+  parsed: LineTranslation[],
+  line: number
+): LineTranslation | undefined {
+  return parsed.find((r) => r.line === line)
+    ?? (parsed.length === 1 ? { line, text: parsed[0].text } : undefined);
+}
+
+/**
+ * 逐行补译：给流里没有收到译文的行各发一次非流式请求。
+ *
+ * 小模型偶尔把相邻的几行并成一行（句子跨行时很常见），于是有些行
+ * 没有译文。这些行逐个重试一次 —— 结果和流式结果一样从这里产出，
+ * 控制器看不出区别。
+ *
+ * 补译失败只记日志：那一行最后由控制器按常规标成「翻译失败」。
+ */
+async function* retryMissingLines(
+  config: OllamaConfig,
+  lines: { line: number; text: string }[],
+  received: Set<number>,
+  signal: AbortSignal
+): AsyncGenerator<LineTranslation> {
+  const missing = lines.filter((l) => !received.has(l.line));
+  if (missing.length === 0) { return; }
+
+  log(`Missing translations for ${missing.length} line(s); retrying individually`);
+  for (const line of missing) {
+    // 中止之后不再补译。
+    if (signal.aborted) { return; }
+    try {
+      const retryResponse = await callOllama(
+        config,
+        buildPrompt(config.prompt, [line]),
+        signal
+      );
+      const parsed = parseTranslationResponse(retryResponse);
+      const hit = pickTranslation(parsed, line.line);
+      if (hit) {
+        received.add(hit.line);
+        yield hit;
+      }
+    } catch (err) {
+      if (signal.aborted) { return; }
+      // 补译失败只记日志 —— 这一行最后由控制器按常规标成「翻译失败」。
+      log(`Retry for line ${line.line} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 export async function translateWithOllama(lines: { line: number; text: string }[]): Promise<LineTranslation[]> {
@@ -221,8 +318,7 @@ export async function translateWithOllama(lines: { line: number; text: string }[
       try {
         const retryResponse = await callOllama(config, buildPrompt(config.prompt, [line]));
         const parsed = parseTranslationResponse(retryResponse);
-        const hit = parsed.find((r) => r.line === line.line)
-          ?? (parsed.length === 1 ? { line: line.line, text: parsed[0].text } : undefined);
+        const hit = pickTranslation(parsed, line.line);
         if (hit) { result.push(hit); }
       } catch (err) {
         log(`Retry for line ${line.line} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -246,6 +342,7 @@ export async function translateWithOllama(lines: { line: number; text: string }[
  * 只是打开 stream：响应体每解析出一行就立刻产出，调用方不用等整块返回。
  *
  * 中止（signal）时中断底层的 HTTP 请求并安静地结束迭代 —— 取消不是失败。
+ * 流正常结束后，对没有收到译文的行逐行补译（补出来的结果照样从这里产出）。
  */
 export async function* streamTranslations(
   lines: { line: number; text: string }[],
@@ -278,6 +375,13 @@ export async function* streamTranslations(
   }
 
   let removeAbortListener = (): void => { /* 没有监听器时什么都不做 */ };
+  /** 流已经收完：之后的超时不再算失败。 */
+  let responseDone = false;
+  /** 请求超时了 —— 与连接失败不同，它不中止整个队列。 */
+  let timedOut = false;
+  const timeoutMessage = `Request timed out after ${config.timeoutMs / 1000}s. You can increase this in Settings under "VSTranslate: Ollama Timeout", or set it to -1 to disable the timeout.`;
+  /** 已经收到译文的行 —— 用来找出还缺译文的行。 */
+  const received = new Set<number>();
 
   try {
     const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
@@ -308,10 +412,13 @@ export async function* streamTranslations(
         reject(new OllamaConnectionError(`Connection failed: ${err.message}`));
       });
       if (config.timeoutMs > 0) {
+        // 套接字的空闲超时：流到一半卡住也算超时。
         req.setTimeout(config.timeoutMs, () => {
+          if (responseDone) { return; }
+          timedOut = true;
           log(`Request timed out after ${config.timeoutMs / 1000}s`);
           req.destroy();
-          reject(new Error(`Request timed out after ${config.timeoutMs / 1000}s. You can increase this in Settings under "VSTranslate: Ollama Timeout", or set it to -1 to disable the timeout.`));
+          reject(new Error(timeoutMessage));
         });
       }
 
@@ -332,18 +439,25 @@ export async function* streamTranslations(
     // 响应体的 UTF-8 字符可能被切在两个数据块之间 —— 解码器负责把它们拼回来。
     const decoder = new StringDecoder("utf8");
 
-    for await (const chunk of response) {
-      const text = decoder.write(chunk as Buffer);
-      if (!text) { continue; }
-      for (const translation of parser.push(text)) {
-        yield translation;
+    try {
+      for await (const chunk of response) {
+        const text = decoder.write(chunk as Buffer);
+        if (!text) { continue; }
+        for (const translation of parser.push(text)) {
+          received.add(translation.line);
+          yield translation;
+        }
       }
+    } finally {
+      responseDone = true;
     }
     const tail = decoder.end();
     for (const translation of parser.push(tail)) {
+      received.add(translation.line);
       yield translation;
     }
     for (const translation of parser.flush()) {
+      received.add(translation.line);
       yield translation;
     }
   } catch (err) {
@@ -352,10 +466,17 @@ export async function* streamTranslations(
       log("Request aborted by the caller.");
       return;
     }
+    // 超时是这一个请求单元的失败：已经收到的行保留，没收到的行由控制器标失败。
+    if (timedOut) {
+      throw new Error(timeoutMessage);
+    }
     throw err;
   } finally {
     removeAbortListener();
   }
+
+  // 流正常结束：没有收到译文的行逐行补译。
+  yield* retryMissingLines(config, lines, received, signal);
 }
 
 // Asks the model to translate the UI words into the language of its own system

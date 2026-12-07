@@ -58,6 +58,13 @@ interface RunContext {
   cancelled: Promise<void>;
   /** 本次运行的中止信号：取消时在途的 HTTP 请求被中断。 */
   abort: AbortController;
+  /**
+   * 派发时翻译缓存的世代。
+   *
+   * 世代变了就说明翻译条件变了（模型、endpoint 或提示词）：这一轮还在途的
+   * 译文是按旧配置算出来的，不能再写进刚被清空的翻译缓存。
+   */
+  cacheEpoch: number;
   /** 派发时的行内容快照 —— 在途结果回来时用它校验这一行是否还是派发时的内容。 */
   contentSnapshot: Map<number, string>;
   /** 本次运行还没派发出去的行 —— 派发一块就移走一块。 */
@@ -137,6 +144,13 @@ export class AutoTranslateController {
    * 没有译文会替换它们，占位不能一直悬着。
    */
   private readonly undispatchedLines = new Map<string, Set<number>>();
+  /**
+   * 翻译缓存的世代：模型、endpoint 或提示词变了就加一。
+   *
+   * 在途的译文是按旧配置算出来的 —— 翻译条件变了之后它们不能再写进
+   * 刚被清空的翻译缓存。派发时记下世代，回来时对不上就不写缓存。
+   */
+  private cacheEpoch = 0;
   /**
    * 每个文档当前运行的「取消信号」：取消时 resolve，唤醒正在等待并发槽位
    * 或请求间隔的队列，让它立刻停止派发。
@@ -313,6 +327,7 @@ export class AutoTranslateController {
       token,
       cancelled,
       abort,
+      cacheEpoch: this.cacheEpoch,
       contentSnapshot,
       undispatched,
     });
@@ -608,9 +623,23 @@ export class AutoTranslateController {
         }
         received.add(translation.line);
 
-        this.applyTranslation(doc, translation, original, state, run.contentSnapshot);
-        // 每处理一行就重绘一次：译文是一行一行出现的。
-        this.render(doc);
+        // 取消之后到达的译文不再贴到编辑器上：中止的流停止渲染。
+        // 它仍然写进翻译缓存（键是派发时的内容）—— 撤销编辑后还能复用；
+        // 翻译条件变了就由 cacheEpoch 挡住，不写进刚清空的缓存。
+        const cancelled = run.abort.signal.aborted;
+        this.applyTranslation(
+          doc,
+          translation,
+          original,
+          state,
+          run.contentSnapshot,
+          { show: !cancelled, cacheEpoch: run.cacheEpoch }
+        );
+        if (!cancelled) {
+          // 每处理一行就重绘一次：译文是一行一行出现的。
+          // 取消之后不再重绘：编辑器上保持中止前的样子。
+          this.render(doc);
+        }
       }
     } catch (err) {
       if (run.abort.signal.aborted) {
@@ -650,27 +679,41 @@ export class AutoTranslateController {
 
   /**
    * 应用一行译文：校验内容、处理与原文相同的情况、写翻译缓存、换行内浮层。
+   *
+   * `show` 为假时只写翻译缓存、不换行内浮层 —— 取消之后到达的译文
+   * 不再贴到编辑器上，但翻译本身没有白做（键是派发时的内容，
+   * 撤销编辑之后还能复用）。
    */
   private applyTranslation(
     doc: AutoTranslateDocument,
     translation: LineTranslation,
     original: string,
     state: Map<number, AutoTranslateOverlay>,
-    contentSnapshot: Map<number, string>
+    contentSnapshot: Map<number, string>,
+    options: { show: boolean; cacheEpoch: number }
   ): void {
     // A translation identical to the source adds nothing to the line.
     if (isSameAsSource(translation.text, original)) {
-      state.delete(translation.line);
+      if (options.show) {
+        state.delete(translation.line);
+      }
       // 无需翻译的行不进翻译缓存。
       return;
     }
 
     // 译文写回翻译缓存：下次遇到同样的内容直接复用。
     // 键用的是派发时的内容，内容变了的行之后不会误命中（撤销编辑仍能复用）。
-    this.cache.set(
-      { uri: doc.uri, line: translation.line, content: original },
-      translation.text
-    );
+    // 翻译条件变了（模型、endpoint 或提示词）就不再写：这一条是按旧配置算出来的。
+    if (options.cacheEpoch === this.cacheEpoch) {
+      this.cache.set(
+        { uri: doc.uri, line: translation.line, content: original },
+        translation.text
+      );
+    }
+
+    if (!options.show) {
+      return;
+    }
 
     // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
     if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {
@@ -869,7 +912,8 @@ export class AutoTranslateController {
    *   of the inline overlays is the OverlayManager's business, it re-renders
    *   them itself. No request is sent either way.
    * - `ollamaModel` / `ollamaEndpoint` / `translationPrompt`: the translation
-   *   cache is invalidated, the old translations no longer apply.
+   *   cache is invalidated, the old translations no longer apply and the runs
+   *   still in flight are cancelled.
    */
   private handleSettingsChanged(changedKeys: readonly string[]): void {
     const keys = new Set(changedKeys);
@@ -888,6 +932,10 @@ export class AutoTranslateController {
     if (SETTINGS_INVALIDATING_TRANSLATIONS.some((key) => keys.has(key))) {
       // 翻译条件变了：翻译缓存整体失效。
       this.cache.clear();
+      // 缓存的世代加一：在途的译文是按旧配置算出来的，不能再写进刚清空的缓存。
+      this.cacheEpoch += 1;
+      // 在途的流也中止掉：它们跑完也是白跑（旧配置的译文已经过时）。
+      this.cancelAllRuns();
       // 已渲染的译文是按旧配置翻译的，对新配置已经过时 —— 撤掉它们。
       // 不为此自动发起新请求：用户下一次编辑或切换标签页时自然会重译。
       this.clearOverlays({ forgetDocuments: false });

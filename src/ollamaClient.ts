@@ -405,6 +405,11 @@ export async function* streamTranslations(
       });
 
       req.on("error", (err) => {
+        // 中止导致的 socket 错误不是连接失败：取消不是失败，别把它记成连接错误。
+        if (signal.aborted) {
+          reject(new Error("请求已中止"));
+          return;
+        }
         log(`Connection failed: ${err.message}`);
         reject(new OllamaConnectionError(`Connection failed: ${err.message}`));
       });

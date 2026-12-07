@@ -23,6 +23,7 @@ All notable changes to VSTranslate will be documented here.
 ### 修复
 - 整段响应被引号包裹时，最后一行的收引号不再被算进译文；中文引号（“…”）包裹时译文自带的引号不再丢失
 - 号码前多一个引号（`"1|文本`）时不再丢掉整行
+- 取消在途的流时，日志不再把 socket 中断记成「连接失败」
 
 ---
 

@@ -308,6 +308,11 @@ describe("流式翻译 — 中途失败与超时", () => {
       // 取消不是失败：迭代安静结束，不抛错。
       const rest = await collect(generator);
       expect(rest).toEqual([]);
+
+      // 取消不是连接失败：日志里不该出现连接失败的记录。
+      expect(
+        __outputLines().some((line) => line.includes("Connection failed"))
+      ).toBe(false);
     } finally {
       await ollama.close();
     }

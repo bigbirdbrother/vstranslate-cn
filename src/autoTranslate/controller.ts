@@ -165,7 +165,7 @@ export class AutoTranslateController {
         // 并撤掉那些不会再有译文的行的占位 —— 被中止的在途行与还没派发的行
         // 都等不到译文了，占位不能一直悬着。
         this.cancelRun(this.activeUri);
-        this.withdrawPendingPlaceholders(this.activeUri);
+        this.withdrawTranslatingPlaceholders(this.activeUri);
       }
       this.activeUri = nextUri;
       this.schedule(doc);
@@ -481,13 +481,13 @@ export class AutoTranslateController {
   }
 
   /**
-   * 撤掉某个文件还在等待译文的行上的「翻译中占位」。
+   * 撤掉某个文件里的「翻译中占位」。
    *
    * 运行被取消后，这些行不会再有译文 —— 占位不能一直悬着，
    * 否则用户看到的就是「永远翻译中」。已经收到译文的行保留译文；
    * 取消之后才到达的译文只写进翻译缓存，不再贴回编辑器（中止的流停止渲染）。
    */
-  private withdrawPendingPlaceholders(uri: string): void {
+  private withdrawTranslatingPlaceholders(uri: string): void {
     const state = this.overlayStates.get(uri);
     if (!state) { return; }
     let changed = false;

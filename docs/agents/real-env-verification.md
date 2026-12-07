@@ -15,8 +15,9 @@
 | Trae | `~/Library/Application Support/Trae/logs/<时间戳>/window*/exthost/` |
 | Trae CN | `~/Library/Application Support/Trae CN/logs/<时间戳>/window*/exthost/` |
 
-最近一次会话的日志目录用 `ls -t ~/Library/Application\ Support/Trae\ CN/logs | head -1`
-取；时间戳目录按会话时间命名，不是按天。
+最近一次会话的日志目录用 `ls -dt <编辑器>/logs/20* | head -1` 取。
+注意**不能**用 `ls -t <编辑器>/logs | head -1`：Trae CN 与 Trae 的日志目录下
+还有一个 `aha_log` 条目，按时间排序时它会排在最前面，取到的不是会话目录。
 
 扩展宿主自己的日志在 `exthost/exthost.log`；每个扩展的输出通道日志在
 `exthost/output_logging_<时间戳>/` 下按扩展名分目录。

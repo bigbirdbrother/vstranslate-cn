@@ -92,6 +92,18 @@ export const workspace = {
   },
 };
 
+/** 输出通道：只记下日志行，测试可以断言。 */
+export interface OutputChannel {
+  append(value: string): void;
+  appendLine(value: string): void;
+  clear(): void;
+  show(): void;
+  hide(): void;
+  dispose(): void;
+}
+
+const outputLines: string[] = [];
+
 export const window = {
   createTextEditorDecorationType(_options?: unknown): TextEditorDecorationType {
     const key = `decoration-${++decorationCounter}`;
@@ -100,6 +112,17 @@ export const window = {
       dispose() {
         disposedDecorationTypes.add(key);
       },
+    };
+  },
+
+  createOutputChannel(_name: string): OutputChannel {
+    return {
+      append: (value: string) => { outputLines.push(value); },
+      appendLine: (value: string) => { outputLines.push(value); },
+      clear: () => { outputLines.length = 0; },
+      show: () => { /* 本票不涉及 */ },
+      hide: () => { /* 本票不涉及 */ },
+      dispose: () => { /* 本票不涉及 */ },
     };
   },
 };
@@ -111,6 +134,11 @@ export const window = {
 /** True once the decoration type was disposed — its decorations stop rendering. */
 export function __isDecorationTypeDisposed(type: TextEditorDecorationType): boolean {
   return disposedDecorationTypes.has(type.key);
+}
+
+/** 记下来的输出通道日志行。 */
+export function __outputLines(): string[] {
+  return [...outputLines];
 }
 
 /** Sets a configuration value, e.g. `__setConfigValue("vstranslate.overlayColor", "#fff")`. */
@@ -142,4 +170,5 @@ export function __resetMock(): void {
   configurationListeners.length = 0;
   documentCloseListeners.length = 0;
   disposedDecorationTypes.clear();
+  outputLines.length = 0;
 }

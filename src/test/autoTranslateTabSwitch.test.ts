@@ -208,7 +208,7 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     expect(callsOf(world, "B")).toHaveLength(1);
   });
 
-  test("在途请求跑完后结果写进翻译缓存，并更新该文件的浮层", async () => {
+  test("在途请求跑完后结果写进翻译缓存，但不再更新该文件的浮层", async () => {
     const world = new FakeWorld();
     world.autoComplete = false;
     const cache = new FakeCache();
@@ -245,10 +245,11 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     // 在途块跑完后也不为 A 派发新块。
     expect(callsOf(world, "A")).toHaveLength(1);
 
-    // 该文件的浮层被更新（编辑器是否还开着由接线层判断）。
+    // 切换标签页中止了在途的流：之后到达的译文不再贴到编辑器上，
+    // 那一行仍然是翻译中占位（取消不是失败）。
     const render = lastRenderOf(world, DOC_A);
-    expect(overlayAt(render, 0)).toEqual({ line: 0, text: "译文0", kind: "translation" });
-    expect(overlayAt(render, 29)).toEqual({ line: 29, text: "译文29", kind: "translation" });
+    expect(overlayAt(render, 0)).toEqual({ line: 0, text: "翻译中", kind: "translating" });
+    expect(overlayAt(render, 29)).toEqual({ line: 29, text: "翻译中", kind: "translating" });
   });
 
   test("切换标签页后未派发行的翻译中占位被撤掉", async () => {

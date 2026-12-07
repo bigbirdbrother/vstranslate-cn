@@ -9,7 +9,7 @@
  */
 
 import * as vscode from "vscode";
-import { getOllamaConfig, getOutputChannel, requestUiLabels, translateWithOllama } from "../ollamaClient";
+import { getOllamaConfig, getOutputChannel, requestUiLabels, streamTranslations } from "../ollamaClient";
 import { OverlayManager } from "../overlayManager";
 import { CONFIG_SECTION, relativeSettingName } from "../config";
 import { AutoTranslateController } from "./controller";
@@ -105,7 +105,8 @@ function prefetchPlaceholderTexts(onReady?: () => void): void {
 // The capabilities the controller gets from VS Code.
 function createPorts(overlayManager: OverlayManager): AutoTranslatePorts {
   return {
-    translate: (lines) => translateWithOllama(lines),
+    // 自动翻译走流式：每解析出一行译文就产出一行，控制器逐行贴浮层。
+    translate: (lines, signal) => streamTranslations(lines, signal),
     renderOverlays: (doc, overlays) => {
       const editor = findEditorByUri(doc.uri);
       if (!editor) { return; }

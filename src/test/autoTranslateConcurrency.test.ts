@@ -124,23 +124,32 @@ class FakeWorld {
       this.calls.push(lines);
       this.dispatchTimes.push(this.clock.now);
       if (this.failWith) {
-        return Promise.reject(this.failWith);
+        const error = this.failWith;
+        // 失败的流：迭代一开始就抛错。
+        return (async function* () {
+          throw error;
+        })();
       }
-      if (this.autoComplete) {
-        return Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
-      }
-      this.inFlight += 1;
-      this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
-      return new Promise((resolve) => {
-        const entry: { done?: () => void } = {};
-        entry.done = () => {
-          if (!entry.done) { return; }
-          entry.done = undefined;
-          this.inFlight -= 1;
-          resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
-        };
-        this.pending.push(entry);
-      });
+      const result = this.autoComplete
+        ? Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })))
+        : new Promise<{ line: number; text: string }[]>((resolve) => {
+            this.inFlight += 1;
+            this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+            const entry: { done?: () => void } = {};
+            entry.done = () => {
+              if (!entry.done) { return; }
+              entry.done = undefined;
+              this.inFlight -= 1;
+              resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
+            };
+            this.pending.push(entry);
+          });
+      // 流式端口：请求的结果一行一行产出。
+      return (async function* () {
+        for (const item of await result) {
+          yield item;
+        }
+      })();
     },
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });

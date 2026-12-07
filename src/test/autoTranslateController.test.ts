@@ -55,14 +55,18 @@ class FakeWorld {
   logs: string[] = [];
   settings: AutoTranslateSettings = { ...DEFAULT_SETTINGS };
   translateImpl: (
-    lines: { line: number; text: string }[]
-  ) => Promise<{ line: number; text: string }[]> = async (lines) =>
-    lines.map((l) => ({ line: l.line, text: `译文${l.line}` }));
+    lines: { line: number; text: string }[],
+    signal: AbortSignal
+  ) => AsyncIterable<{ line: number; text: string }> = async function* (lines) {
+    for (const l of lines) {
+      yield { line: l.line, text: `译文${l.line}` };
+    }
+  };
 
   ports: AutoTranslatePorts = {
-    translate: async (lines) => {
+    translate: (lines, signal) => {
       this.translateCalls.push(lines);
-      return this.translateImpl(lines);
+      return this.translateImpl(lines, signal);
     },
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });
@@ -166,8 +170,8 @@ describe("AutoTranslateController — 触发自动翻译", () => {
     await controller.whenIdle();
 
     expect(world.translateCalls).toHaveLength(1);
-    // 先渲染翻译中占位，再渲染译文。
-    expect(world.rendered).toHaveLength(2);
+    // 先渲染翻译中占位，再逐行渲染译文。
+    expect(world.rendered).toHaveLength(3);
     expect(world.rendered.every((r) => r.uri === "file:///workspace/b.ts")).toBe(true);
   });
 
@@ -211,6 +215,14 @@ describe("AutoTranslateController — 译文渲染", () => {
         ],
       },
       {
+        // 第一行译文到达：只换掉这一行。
+        uri: "file:///workspace/a.ts",
+        overlays: [
+          { line: 0, text: "译文0", kind: "translation" },
+          { line: 2, text: "翻译中", kind: "translating" },
+        ],
+      },
+      {
         uri: "file:///workspace/a.ts",
         overlays: [
           { line: 0, text: "译文0", kind: "translation" },
@@ -222,7 +234,11 @@ describe("AutoTranslateController — 译文渲染", () => {
 
   test("译文与原文相同时不显示浮层", async () => {
     const world = new FakeWorld();
-    world.translateImpl = async (lines) => lines.map((l) => ({ line: l.line, text: l.text }));
+    world.translateImpl = async function* (lines) {
+      for (const l of lines) {
+        yield { line: l.line, text: l.text };
+      }
+    };
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();
 
@@ -232,7 +248,7 @@ describe("AutoTranslateController — 译文渲染", () => {
 
     expect(world.translateCalls).toHaveLength(1);
     // 占位先出现，译文与原文相同时最终没有浮层。
-    expect(world.rendered).toHaveLength(2);
+    expect(world.rendered).toHaveLength(3);
     expect(world.rendered[world.rendered.length - 1].overlays).toEqual([]);
   });
 });
@@ -352,7 +368,7 @@ describe("AutoTranslateController — 关闭与失败", () => {
 
   test("翻译失败只写日志并显示错误占位", async () => {
     const world = new FakeWorld();
-    world.translateImpl = async () => {
+    world.translateImpl = async function* () {
       throw new Error("连接失败");
     };
     const events = new FakeEvents();

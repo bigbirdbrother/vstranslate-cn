@@ -23,8 +23,15 @@ export interface AutoTranslateDisposable {
 
 /** All external capabilities the controller depends on. */
 export interface AutoTranslatePorts {
-  /** Translates a batch of numbered lines; the result matches translateWithOllama. */
-  translate(lines: { line: number; text: string }[]): Promise<LineTranslation[]>;
+  /**
+   * 翻译一批行：每解析出一行译文就立刻产出。
+   *
+   * @param signal 中止信号：中止时底层的 HTTP 请求会被中断，迭代结束。
+   */
+  translate(
+    lines: { line: number; text: string }[],
+    signal: AbortSignal
+  ): AsyncIterable<LineTranslation>;
   /** Renders the automatic translation's inline overlays of a document (replace-all semantics). */
   renderOverlays(doc: AutoTranslateDocument, overlays: AutoTranslateOverlay[]): void;
   /** Clears the automatic translation's inline overlays of a document. */

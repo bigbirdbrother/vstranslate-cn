@@ -43,14 +43,18 @@ class FakeWorld {
   logs: string[] = [];
   settings: AutoTranslateSettings = { ...DEFAULT_SETTINGS };
   translateImpl: (
-    lines: { line: number; text: string }[]
-  ) => Promise<{ line: number; text: string }[]> = async (lines) =>
-    lines.map((l) => ({ line: l.line, text: `译文${l.line}` }));
+    lines: { line: number; text: string }[],
+    signal: AbortSignal
+  ) => AsyncIterable<{ line: number; text: string }> = async function* (lines) {
+    for (const l of lines) {
+      yield { line: l.line, text: `译文${l.line}` };
+    }
+  };
 
   ports: AutoTranslatePorts = {
-    translate: async (lines) => {
+    translate: (lines, signal) => {
       this.translateCalls.push(lines);
-      return this.translateImpl(lines);
+      return this.translateImpl(lines, signal);
     },
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });
@@ -233,7 +237,11 @@ describe("自动翻译 — 翻译缓存", () => {
 
   test("译文与原文相同时不写回翻译缓存", async () => {
     const world = new FakeWorld();
-    world.translateImpl = async (lines) => lines.map((l) => ({ line: l.line, text: l.text }));
+    world.translateImpl = async function* (lines) {
+      for (const l of lines) {
+        yield { line: l.line, text: l.text };
+      }
+    };
     const cache = new FakeCache();
     const events = new FakeEvents();
     events.activeDocument = fakeDocument();

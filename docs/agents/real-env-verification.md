@@ -7,17 +7,16 @@
 
 ## 编辑器与日志
 
-本机装了三个编辑器，日志目录各不相同：
+本机装了两个编辑器，日志目录各不相同：
 
 | 编辑器 | 扩展宿主日志 |
 |---|---|
 | VS Code | `~/Library/Application Support/Code/logs/<时间戳>/window*/exthost/` |
-| Trae | `~/Library/Application Support/Trae/logs/<时间戳>/window*/exthost/` |
 | Trae CN | `~/Library/Application Support/Trae CN/logs/<时间戳>/window*/exthost/` |
 
 最近一次会话的日志目录用 `ls -dt <编辑器>/logs/20* | head -1` 取。
-注意**不能**用 `ls -t <编辑器>/logs | head -1`：Trae CN 与 Trae 的日志目录下
-还有一个 `aha_log` 条目，按时间排序时它会排在最前面，取到的不是会话目录。
+注意**不能**用 `ls -t <编辑器>/logs | head -1`：Trae CN 的日志目录下还有一个
+`aha_log` 条目，按时间排序时它会排在最前面，取到的不是会话目录。
 
 扩展宿主自己的日志在 `exthost/exthost.log`；每个扩展的输出通道日志在
 `exthost/output_logging_<时间戳>/` 下按扩展名分目录。
@@ -55,8 +54,8 @@ npx vsce package --no-dependencies
 「扩展」面板 → 右上角菜单 → 「从 VSIX 安装」。
 
 A/B 对比（旧版本 vs 新版本）时，两个 vsix 不要互相覆盖安装到同一个目录：
-先装旧的、验证、再装新的、验证。`git log` 里 PR #11、#12 之前打的包还在磁盘上，
-可以直接拿来当旧版本。
+先装旧的、验证、再装新的、验证。旧版本的包不在磁盘上（仓库根目录的 vsix 已清理），
+需要时从对应的 tag 或提交上重新打包。
 
 ## 触发错误占位而不动译文缓存
 
@@ -73,4 +72,4 @@ A/B 对比（旧版本 vs 新版本）时，两个 vsix 不要互相覆盖安装
 
 - Trae CN 的扩展安装目录（本机未确认）。
 - Trae CN 下本扩展的输出通道日志文件名是否与 VS Code 一致。
-- 在 Trae / Trae CN 里安装本扩展后的实际行为 —— 本轮真机验证是在 VS Code 里做的。
+- 在 Trae CN 里安装本扩展后的实际行为 —— 本轮真机验证是在 VS Code 里做的。

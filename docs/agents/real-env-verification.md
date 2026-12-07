@@ -75,5 +75,6 @@ A/B 对比（旧版本 vs 新版本）时，两个 vsix 不要互相覆盖安装
   （`vstranslate.showLogs`）可用。
 - 输出通道日志文件名格式与 VS Code 一致：`output_logging_<时间戳>/` 下
   `<数字>-VSTranslate.log`（见上）。
-- 本机已安装版本为 `bigbirdbrother.vstranslate-cn-0.6.2`，位于
-  `~/.trae-cn/extensions/`。同目录下还有 `0.6.1`（做 A/B 时不要同时装两个版本）。
+- 扩展已安装在 `~/.trae-cn/extensions/` 下（核实于 2026-12-07）。
+  插件目录里的内容随安装/卸载变动，不要把目录清单当成稳定事实——
+  要确认当前装的是哪个版本，直接 `ls ~/.trae-cn/extensions/ | grep vstranslate`。

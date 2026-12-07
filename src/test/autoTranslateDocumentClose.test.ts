@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { singleLineUnits } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -8,6 +9,7 @@ import type {
 } from "../autoTranslate/ports";
 import type {
   AutoTranslateDocument,
+  AutoTranslateRequestUnit,
   AutoTranslateOverlay,
   AutoTranslateSettings,
 } from "../autoTranslate/types";
@@ -212,7 +214,7 @@ class FakeEvents {
 
 /** 只把以 // 开头的行当注释行（正文去掉前缀）。 */
 function commentExtractor(lines: { line: number; text: string }[]): LineExtractor {
-  return { extract: () => lines };
+  return { extract: () => singleLineUnits(lines) };
 }
 
 /** 让挂起的 promise 链跑完。 */
@@ -319,7 +321,7 @@ describe("自动翻译 — 文档关闭后不再持有该文档", () => {
     events.activeDocument = fakeDocument(DOC_A);
 
     // 提取待译行挂起：文档在提取完成之前被关闭。
-    let releaseExtraction: (lines: { line: number; text: string }[]) => void = () => { /* 未释放 */ };
+    let releaseExtraction: (units: AutoTranslateRequestUnit[]) => void = () => { /* 未释放 */ };
     const extractor: LineExtractor = {
       extract: () => new Promise((resolve) => { releaseExtraction = resolve; }),
     };
@@ -338,7 +340,7 @@ describe("自动翻译 — 文档关闭后不再持有该文档", () => {
     const rendersBefore = renderCountOf(world, DOC_A);
 
     // 提取这时才回来。
-    releaseExtraction([{ line: 0, text: "注释0" }]);
+    releaseExtraction(singleLineUnits([{ line: 0, text: "注释0" }]));
     await flush();
 
     expect(world.translateCalls).toHaveLength(0);

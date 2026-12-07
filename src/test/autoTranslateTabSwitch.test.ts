@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { groupedUnits } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -142,6 +143,9 @@ async function flush(): Promise<void> {
   }
 }
 
+/** 测试替身里的请求单元大小（真实切分由提取器决定）。 */
+const UNIT_SIZE = 30;
+
 /** 生成某个文件的注释行。 */
 function linesOf(prefix: string, count: number): { line: number; text: string }[] {
   return Array.from({ length: count }, (_, i) => ({ line: i, text: `${prefix}注释${i}` }));
@@ -184,7 +188,7 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     const linesA = linesOf("A", 65);
     const linesB = linesOf("B", 2);
     const extractor: LineExtractor = {
-      extract: (doc) => (doc.uri === DOC_A ? linesA : linesB),
+      extract: (doc) => groupedUnits(doc.uri === DOC_A ? linesA : linesB, UNIT_SIZE),
     };
 
     const controller = new AutoTranslateController(
@@ -218,7 +222,7 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     const linesA = linesOf("A", 65);
     const linesB = linesOf("B", 2);
     const extractor: LineExtractor = {
-      extract: (doc) => (doc.uri === DOC_A ? linesA : linesB),
+      extract: (doc) => groupedUnits(doc.uri === DOC_A ? linesA : linesB, UNIT_SIZE),
     };
 
     const controller = new AutoTranslateController(
@@ -262,7 +266,7 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     const linesA = linesOf("A", 40);
     const linesB = linesOf("B", 2);
     const extractor: LineExtractor = {
-      extract: (doc) => (doc.uri === DOC_A ? linesA : linesB),
+      extract: (doc) => groupedUnits(doc.uri === DOC_A ? linesA : linesB, UNIT_SIZE),
     };
 
     const controller = new AutoTranslateController(
@@ -301,7 +305,7 @@ describe("自动翻译 — 切换标签页的队列行为", () => {
     const linesA = linesOf("A", 65);
     const linesB = linesOf("B", 2);
     const extractor: LineExtractor = {
-      extract: (doc) => (doc.uri === DOC_A ? linesA : linesB),
+      extract: (doc) => groupedUnits(doc.uri === DOC_A ? linesA : linesB, UNIT_SIZE),
     };
 
     const controller = new AutoTranslateController(

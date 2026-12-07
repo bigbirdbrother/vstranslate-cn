@@ -10,7 +10,7 @@
 import { createCommentExtractor } from "./commentExtractor";
 import { createMarkdownExtractor } from "./markdownExtractor";
 import type { LineExtractor } from "./ports";
-import type { AutoTranslateDocument, AutoTranslateLine } from "./types";
+import type { AutoTranslateDocument, AutoTranslateRequestUnit } from "./types";
 
 /** 走全文翻译的 languageId（只有 markdown；mdx 等不算）。 */
 export const FULL_TEXT_LANGUAGE_IDS: readonly string[] = ["markdown"];
@@ -26,7 +26,7 @@ export function createAutoExtractor(): LineExtractor {
   const commentExtractor = createCommentExtractor();
 
   return {
-    async extract(doc: AutoTranslateDocument): Promise<AutoTranslateLine[]> {
+    async extract(doc: AutoTranslateDocument): Promise<AutoTranslateRequestUnit[]> {
       if (isFullTextDocument(doc)) {
         return await fullTextExtractor.extract(doc);
       }

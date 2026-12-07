@@ -319,8 +319,7 @@ describe("自动翻译 — 行提取分派", () => {
       markdownDocument(["# 标题", "", "```", "const a = 1;", "```", "正文段落"])
     );
     expect(markdown).toEqual([
-      { line: 0, text: "# 标题" },
-      { line: 5, text: "正文段落" },
+      { index: 0, lines: [{ line: 0, text: "# 标题" }, { line: 5, text: "正文段落" }] },
     ]);
 
     const code = await extractor.extract({
@@ -332,6 +331,6 @@ describe("自动翻译 — 行提取分派", () => {
         text: line === 0 ? "// 注释" : "const a = 1;",
       }),
     });
-    expect(code).toEqual([{ line: 0, text: "注释" }]);
+    expect(code).toEqual([{ index: 0, lines: [{ line: 0, text: "注释" }] }]);
   });
 });

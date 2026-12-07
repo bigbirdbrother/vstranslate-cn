@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { singleLineUnits } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -139,7 +140,7 @@ function commentLines(count: number): { line: number; text: string }[] {
 }
 
 function extractorOf(lines: { line: number; text: string }[]): LineExtractor {
-  return { extract: () => lines };
+  return { extract: () => singleLineUnits(lines) };
 }
 
 // ---------------------------------------------------------------------------

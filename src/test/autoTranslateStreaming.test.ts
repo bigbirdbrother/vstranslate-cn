@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { oneUnit } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -187,10 +188,10 @@ class FakeEvents {
 
 /** 两行固定注释行。 */
 const extractor: LineExtractor = {
-  extract: () => [
+  extract: () => oneUnit([
     { line: 0, text: "注释0" },
     { line: 1, text: "注释1" },
-  ],
+  ]),
 };
 
 /** 让挂起的 promise 链跑完。 */

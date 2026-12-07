@@ -3,22 +3,23 @@
  * touches vscode-specific comment resolution.
  *
  * It stays thin: resolve the comment syntax of the document's language, then
- * hand the comment lines over to the pure extractor of commentParser.ts.
+ * hand the document over to the pure extractor of commentUnits.ts, which
+ * decides the request units.
  */
 
 import { getCommentSyntax } from "../languageConfig";
-import { extractCommentLines } from "../commentParser";
+import { extractCommentRequestUnits } from "./commentUnits";
 import type { LineExtractor } from "./ports";
-import type { AutoTranslateDocument, AutoTranslateLine } from "./types";
+import type { AutoTranslateDocument, AutoTranslateRequestUnit } from "./types";
 
 /** Extracts the comment lines of a document — the content of a 代码文件. */
 export function createCommentExtractor(): LineExtractor {
   return {
-    async extract(doc: AutoTranslateDocument): Promise<AutoTranslateLine[]> {
+    async extract(doc: AutoTranslateDocument): Promise<AutoTranslateRequestUnit[]> {
       const syntax = await getCommentSyntax(doc.languageId);
-      return extractCommentLines(doc, syntax).map((line) => ({
-        line: line.line,
-        text: line.text,
+      return extractCommentRequestUnits(doc, syntax).map((unit, index) => ({
+        index,
+        lines: unit.lines,
       }));
     },
   };

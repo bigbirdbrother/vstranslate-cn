@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { groupedUnits } from "./helpers/requestUnits";
 import { OllamaConnectionError } from "../ollamaErrors";
 import type {
   AutoTranslateEventSource,
@@ -190,13 +191,16 @@ class FakeEvents {
   }
 }
 
+/** 测试替身里的请求单元大小（真实切分由提取器决定）。 */
+const UNIT_SIZE = 30;
+
 /** 生成 count 条注释行。 */
 function commentLines(count: number): { line: number; text: string }[] {
   return Array.from({ length: count }, (_, i) => ({ line: i, text: `注释${i}` }));
 }
 
 function extractorOf(lines: { line: number; text: string }[]): LineExtractor {
-  return { extract: () => lines };
+  return { extract: () => groupedUnits(lines, UNIT_SIZE) };
 }
 
 /** 启动控制器并返回「队列跑完」的 promise（需要测试手动推进假计时器）。 */

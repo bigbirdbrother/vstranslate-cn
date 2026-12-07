@@ -1,4 +1,9 @@
-import { isSameAsSource, parseTranslationResponse } from "../translationParser";
+import {
+  createTranslationResponseParser,
+  isSameAsSource,
+  parseTranslationLine,
+  parseTranslationResponse,
+} from "../translationParser";
 
 describe("parseTranslationResponse", () => {
   it("parses the plain N|text format", () => {
@@ -45,6 +50,58 @@ describe("parseTranslationResponse", () => {
     expect(parseTranslationResponse('1|他说：“你好”')).toEqual([
       { line: 1, text: '他说：“你好”' },
     ]);
+  });
+});
+
+describe("parseTranslationLine", () => {
+  it("parses the plain N|text format", () => {
+    expect(parseTranslationLine("1|第一行")).toEqual({ line: 1, text: "第一行" });
+  });
+
+  it("strips a pair of quotes around the line", () => {
+    expect(parseTranslationLine('"1|第一行"')).toEqual({ line: 1, text: "第一行" });
+  });
+
+  it("tolerates one quote in front of the line number", () => {
+    expect(parseTranslationLine('"1|第一行')).toEqual({ line: 1, text: "第一行" });
+  });
+
+  it("keeps the quotes that belong to the translated text", () => {
+    expect(parseTranslationLine('1|他说：“你好”')).toEqual({ line: 1, text: '他说：“你好”' });
+  });
+
+  it("returns undefined for a line that does not follow the format", () => {
+    expect(parseTranslationLine("no pipe here")).toBeUndefined();
+    expect(parseTranslationLine("foo|bar")).toBeUndefined();
+    expect(parseTranslationLine("1|")).toBeUndefined();
+  });
+});
+
+describe("createTranslationResponseParser", () => {
+  it("parses lines that carry a pair of quotes each", () => {
+    const parser = createTranslationResponseParser();
+    expect(parser.push('"1|第一行"')).toEqual({ line: 1, text: "第一行" });
+    expect(parser.push('"2|第二行"')).toEqual({ line: 2, text: "第二行" });
+  });
+
+  it("unwraps a response that is wrapped in one pair of quotes", () => {
+    const parser = createTranslationResponseParser();
+    expect(parser.push('"1|第一行')).toEqual({ line: 1, text: "第一行" });
+    expect(parser.push('2|第二行"')).toEqual({ line: 2, text: "第二行" });
+  });
+
+  it("skips blank lines and lines without a number", () => {
+    const parser = createTranslationResponseParser();
+    expect(parser.push("")).toBeUndefined();
+    expect(parser.push("Here are the translations:")).toBeUndefined();
+    expect(parser.push("1|第一行")).toEqual({ line: 1, text: "第一行" });
+  });
+
+  it("ignores code fences without deciding how the response is quoted", () => {
+    const parser = createTranslationResponseParser();
+    expect(parser.push("```text")).toBeUndefined();
+    expect(parser.push('"1|第一行')).toEqual({ line: 1, text: "第一行" });
+    expect(parser.push('2|第二行"')).toEqual({ line: 2, text: "第二行" });
   });
 });
 

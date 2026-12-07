@@ -47,14 +47,18 @@ class FakeWorld {
   logs: string[] = [];
   settings: AutoTranslateSettings = { ...DEFAULT_SETTINGS };
   translateImpl: (
-    lines: { line: number; text: string }[]
-  ) => Promise<{ line: number; text: string }[]> = async (lines) =>
-    lines.map((l) => ({ line: l.line, text: `译文${l.line}` }));
+    lines: { line: number; text: string }[],
+    signal: AbortSignal
+  ) => AsyncIterable<{ line: number; text: string }> = async function* (lines) {
+    for (const l of lines) {
+      yield { line: l.line, text: `译文${l.line}` };
+    }
+  };
 
   ports: AutoTranslatePorts = {
-    translate: async (lines) => {
+    translate: (lines, signal) => {
       this.translateCalls.push(lines);
-      return this.translateImpl(lines);
+      return this.translateImpl(lines, signal);
     },
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });
@@ -235,8 +239,13 @@ describe("自动翻译 — Markdown 全文翻译模式", () => {
 
   test("模型没有返回某行的译文时，该行显示错误占位", async () => {
     const world = new FakeWorld();
-    world.translateImpl = async (lines) =>
-      lines.filter((l) => l.line !== 1).map((l) => ({ line: l.line, text: `译文${l.line}` }));
+    world.translateImpl = async function* (lines) {
+      // 模型没有返回第 1 行的译文。
+      for (const l of lines) {
+        if (l.line === 1) { continue; }
+        yield { line: l.line, text: `译文${l.line}` };
+      }
+    };
     const events = new FakeEvents();
     events.activeDocument = markdownDocument(["# 标题", "正文段落"]);
 
@@ -262,7 +271,7 @@ describe("自动翻译 — Markdown 全文翻译模式", () => {
 
   test("整块翻译失败时，块内所有行显示错误占位", async () => {
     const world = new FakeWorld();
-    world.translateImpl = async () => {
+    world.translateImpl = async function* () {
       throw new Error("超时");
     };
     const events = new FakeEvents();
@@ -310,8 +319,7 @@ describe("自动翻译 — 行提取分派", () => {
       markdownDocument(["# 标题", "", "```", "const a = 1;", "```", "正文段落"])
     );
     expect(markdown).toEqual([
-      { line: 0, text: "# 标题" },
-      { line: 5, text: "正文段落" },
+      { index: 0, lines: [{ line: 0, text: "# 标题" }, { line: 5, text: "正文段落" }] },
     ]);
 
     const code = await extractor.extract({
@@ -323,6 +331,6 @@ describe("自动翻译 — 行提取分派", () => {
         text: line === 0 ? "// 注释" : "const a = 1;",
       }),
     });
-    expect(code).toEqual([{ line: 0, text: "注释" }]);
+    expect(code).toEqual([{ index: 0, lines: [{ line: 0, text: "注释" }] }]);
   });
 });

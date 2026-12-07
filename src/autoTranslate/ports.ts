@@ -9,8 +9,8 @@
 import type { LineTranslation } from "../translationParser";
 import type {
   AutoTranslateDocument,
-  AutoTranslateLine,
   AutoTranslateOverlay,
+  AutoTranslateRequestUnit,
   AutoTranslateSettings,
 } from "./types";
 
@@ -23,8 +23,15 @@ export interface AutoTranslateDisposable {
 
 /** All external capabilities the controller depends on. */
 export interface AutoTranslatePorts {
-  /** Translates a batch of numbered lines; the result matches translateWithOllama. */
-  translate(lines: { line: number; text: string }[]): Promise<LineTranslation[]>;
+  /**
+   * 翻译一批行：每解析出一行译文就立刻产出。
+   *
+   * @param signal 中止信号：中止时底层的 HTTP 请求会被中断，迭代结束。
+   */
+  translate(
+    lines: { line: number; text: string }[],
+    signal: AbortSignal
+  ): AsyncIterable<LineTranslation>;
   /** Renders the automatic translation's inline overlays of a document (replace-all semantics). */
   renderOverlays(doc: AutoTranslateDocument, overlays: AutoTranslateOverlay[]): void;
   /** Clears the automatic translation's inline overlays of a document. */
@@ -103,7 +110,14 @@ export interface AutoTranslateEventSource {
   ): AutoTranslateDisposable | void;
 }
 
-/** Pluggable line extraction strategy — keeps queue/cache/debounce content-agnostic. */
+/**
+ * 可插拔的提取策略 —— 队列 / 缓存 / 防抖与内容模式无关。
+ *
+ * 提取器直接给出请求单元：切分规则由内容模式（注释翻译 / 全文翻译）决定，
+ * 控制器不再自己按固定行数切分。
+ */
 export interface LineExtractor {
-  extract(doc: AutoTranslateDocument): Promise<AutoTranslateLine[]> | AutoTranslateLine[];
+  extract(
+    doc: AutoTranslateDocument
+  ): Promise<AutoTranslateRequestUnit[]> | AutoTranslateRequestUnit[];
 }

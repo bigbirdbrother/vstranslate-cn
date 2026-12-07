@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { groupedUnits } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -98,10 +99,17 @@ class FakeWorld {
   ports: AutoTranslatePorts = {
     translate: (lines) => {
       this.translateCalls.push(lines);
-      if (this.autoComplete) {
-        return Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
-      }
-      return new Promise((resolve) => { this.pending.push({ resolve, lines }); });
+      const result = this.autoComplete
+        ? Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })))
+        : new Promise<{ line: number; text: string }[]>((resolve) => {
+            this.pending.push({ resolve, lines });
+          });
+      // 流式端口：请求的结果一行一行产出。
+      return (async function* () {
+        for (const item of await result) {
+          yield item;
+        }
+      })();
     },
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });
@@ -188,6 +196,9 @@ class FakeEvents {
   }
 }
 
+/** 测试替身里的请求单元大小（真实切分由提取器决定）。 */
+const UNIT_SIZE = 30;
+
 /** 只把以 // 开头的行当注释行（正文去掉前缀）。 */
 function commentExtractor(): LineExtractor {
   return {
@@ -199,7 +210,7 @@ function commentExtractor(): LineExtractor {
           lines.push({ line: i, text: text.slice(3) });
         }
       }
-      return lines;
+      return groupedUnits(lines, UNIT_SIZE);
     },
   };
 }

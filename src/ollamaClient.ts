@@ -1,8 +1,10 @@
 import * as https from "https";
 import * as http from "http";
 import * as vscode from "vscode";
+import { StringDecoder } from "string_decoder";
 import { parseTranslationResponse } from "./translationParser";
 import type { LineTranslation } from "./translationParser";
+import { createStreamingTranslationParser } from "./streamingParser";
 import { OllamaConnectionError } from "./ollamaErrors";
 import { CONFIG_SECTION } from "./config";
 
@@ -235,6 +237,125 @@ export async function translateWithOllama(lines: { line: number; text: string }[
   }
 
   return result;
+}
+
+/**
+ * 逐行产出译文的流式请求。
+ *
+ * 请求与批量路径完全一样（同一个提示词、同一个模型、同样的温度），
+ * 只是打开 stream：响应体每解析出一行就立刻产出，调用方不用等整块返回。
+ *
+ * 中止（signal）时中断底层的 HTTP 请求并安静地结束迭代 —— 取消不是失败。
+ */
+export async function* streamTranslations(
+  lines: { line: number; text: string }[],
+  signal: AbortSignal
+): AsyncGenerator<LineTranslation> {
+  const config = getOllamaConfig();
+  log(`Request → model=${config.model} endpoint=${config.endpoint} lines=${lines.length}`);
+
+  const promptText = buildPrompt(config.prompt, lines);
+  const body = JSON.stringify({
+    model: config.model,
+    prompt: promptText,
+    stream: true,
+    // Keep sampling deterministic — same reason as in the batch path.
+    options: { temperature: 0 },
+  });
+  log(`Prompt:\n${promptText}`);
+
+  const url = `${config.endpoint}/api/generate`;
+  const parsedUrl = new URL(url);
+  const isHttps = parsedUrl.protocol === "https:";
+  const transport = isHttps ? https : http;
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(body).toString(),
+  };
+  if (config.apiKey) {
+    headers["Authorization"] = `Bearer ${config.apiKey}`;
+  }
+
+  let removeAbortListener = (): void => { /* 没有监听器时什么都不做 */ };
+
+  try {
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const req = transport.request(
+        {
+          hostname: parsedUrl.hostname,
+          port: parsedUrl.port || (isHttps ? 443 : 80),
+          path: parsedUrl.pathname,
+          method: "POST",
+          headers,
+        },
+        (res) => {
+          if (res.statusCode && res.statusCode >= 400) {
+            let data = "";
+            res.on("data", (chunk) => (data += chunk));
+            res.on("end", () => {
+              log(`HTTP ${res.statusCode}: ${data}`);
+              reject(new Error(`Ollama API error ${res.statusCode}: ${data}`));
+            });
+            return;
+          }
+          resolve(res);
+        }
+      );
+
+      req.on("error", (err) => {
+        log(`Connection failed: ${err.message}`);
+        reject(new OllamaConnectionError(`Connection failed: ${err.message}`));
+      });
+      if (config.timeoutMs > 0) {
+        req.setTimeout(config.timeoutMs, () => {
+          log(`Request timed out after ${config.timeoutMs / 1000}s`);
+          req.destroy();
+          reject(new Error(`Request timed out after ${config.timeoutMs / 1000}s. You can increase this in Settings under "VSTranslate: Ollama Timeout", or set it to -1 to disable the timeout.`));
+        });
+      }
+
+      // 中止：中断底层请求，响应流随即结束。
+      const onAbort = (): void => { req.destroy(); };
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      removeAbortListener = (): void => { signal.removeEventListener("abort", onAbort); };
+
+      req.write(body);
+      req.end();
+    });
+
+    const parser = createStreamingTranslationParser();
+    // 响应体的 UTF-8 字符可能被切在两个数据块之间 —— 解码器负责把它们拼回来。
+    const decoder = new StringDecoder("utf8");
+
+    for await (const chunk of response) {
+      const text = decoder.write(chunk as Buffer);
+      if (!text) { continue; }
+      for (const translation of parser.push(text)) {
+        yield translation;
+      }
+    }
+    const tail = decoder.end();
+    for (const translation of parser.push(tail)) {
+      yield translation;
+    }
+    for (const translation of parser.flush()) {
+      yield translation;
+    }
+  } catch (err) {
+    // 中止会打断请求或响应流：取消不是失败，安静地结束迭代。
+    if (signal.aborted) {
+      log("Request aborted by the caller.");
+      return;
+    }
+    throw err;
+  } finally {
+    removeAbortListener();
+  }
 }
 
 // Asks the model to translate the UI words into the language of its own system

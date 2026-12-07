@@ -39,12 +39,16 @@ class FakeWorld {
   logs: string[] = [];
   settings: AutoTranslateSettings = { ...LOCALIZED_SETTINGS };
   translateImpl: (
-    lines: { line: number; text: string }[]
-  ) => Promise<{ line: number; text: string }[]> = async (lines) =>
-    lines.map((l) => ({ line: l.line, text: `译文${l.line}` }));
+    lines: { line: number; text: string }[],
+    signal: AbortSignal
+  ) => AsyncIterable<{ line: number; text: string }> = async function* (lines) {
+    for (const l of lines) {
+      yield { line: l.line, text: `译文${l.line}` };
+    }
+  };
 
   ports: AutoTranslatePorts = {
-    translate: async (lines) => this.translateImpl(lines),
+    translate: (lines, signal) => this.translateImpl(lines, signal),
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });
     },
@@ -112,7 +116,7 @@ describe("自动翻译 — 占位文案本地化", () => {
 
   test("失败占位使用配置快照里的本地化文案", async () => {
     const world = new FakeWorld();
-    world.translateImpl = async () => {
+    world.translateImpl = async function* () {
       throw new Error("Request timed out after 30s");
     };
     await run(world);
@@ -193,7 +197,9 @@ describe("自动翻译 — 占位文案的刷新", () => {
       failedText: "翻译失败",
     };
     // 请求挂在途：翻译中占位还留在编辑器上。
-    world.translateImpl = () => new Promise(() => { /* 一直挂起 */ });
+    world.translateImpl = () => (async function* () {
+      await new Promise<void>(() => { /* 一直挂起 */ });
+    })();
 
     const controller = new AutoTranslateController(world.ports, events, extractor, emptyCache);
     controller.start();

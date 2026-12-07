@@ -57,18 +57,23 @@ class FakeWorld {
   ports: AutoTranslatePorts = {
     translate: (lines) => {
       this.calls.push(lines);
-      if (this.autoComplete) {
-        return Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
-      }
-      return new Promise((resolve) => {
-        const entry: { done?: () => void } = {};
-        entry.done = () => {
-          if (!entry.done) { return; }
-          entry.done = undefined;
-          resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
-        };
-        this.pending.push(entry);
-      });
+      const result = this.autoComplete
+        ? Promise.resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })))
+        : new Promise<{ line: number; text: string }[]>((resolve) => {
+            const entry: { done?: () => void } = {};
+            entry.done = () => {
+              if (!entry.done) { return; }
+              entry.done = undefined;
+              resolve(lines.map((l) => ({ line: l.line, text: `译文${l.line}` })));
+            };
+            this.pending.push(entry);
+          });
+      // 流式端口：请求的结果一行一行产出。
+      return (async function* () {
+        for (const item of await result) {
+          yield item;
+        }
+      })();
     },
     renderOverlays: (doc, overlays) => {
       this.rendered.push({ uri: doc.uri, overlays });

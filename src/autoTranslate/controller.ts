@@ -56,15 +56,23 @@ interface RunContext {
   token: number;
   /** 取消信号：resolve 之后队列立刻停止派发。 */
   cancelled: Promise<void>;
+  /** 本次运行的中止信号：取消时在途的 HTTP 请求被中断。 */
+  abort: AbortController;
   /** 派发时的行内容快照 —— 在途结果回来时用它校验这一行是否还是派发时的内容。 */
   contentSnapshot: Map<number, string>;
   /** 本次运行还没派发出去的行 —— 派发一块就移走一块。 */
   undispatched: Set<number>;
 }
 
-/** Outcome of translating one chunk. */
+/**
+ * Outcome of translating one chunk.
+ *
+ * 译文是逐行应用的，所以这个结果只说明「这一块整体怎么样」，
+ * 不再携带译文本身。
+ */
 type ChunkOutcome =
-  | { status: "ok"; translations: LineTranslation[] }
+  /** 这一块跑完了 —— 收到的行已经逐行贴上，没收到的行已标为失败。 */
+  | { status: "ok" }
   /** A single chunk failed — the queue continues with the next chunk. */
   | { status: "failed"; error: string }
   /** Ollama is unreachable — the whole queue is aborted. */
@@ -120,6 +128,10 @@ export class AutoTranslateController {
    * 写进翻译缓存。
    */
   private readonly runTokens = new Map<string, number>();
+  /**
+   * 每个文档当前运行的中止信号：取消时在途的流被中断（HTTP 请求被打断）。
+   */
+  private readonly runAborts = new Map<string, AbortController>();
   /**
    * 每个文档还没派发出去的行：运行被取消时，这些行的占位会被撤掉 ——
    * 没有译文会替换它们，占位不能一直悬着。
@@ -235,7 +247,7 @@ export class AutoTranslateController {
     if (this.closedUris.has(doc.uri)) { return; }
 
     // 本次运行的新代号：同一个文档的旧运行立即失效（不再派发新块）。
-    const token = this.beginRun(doc.uri);
+    const { token, abort } = this.beginRun(doc.uri);
     const cancelled = this.registerCancelSignal(doc.uri, token);
 
     let lines: AutoTranslateLine[];
@@ -300,6 +312,7 @@ export class AutoTranslateController {
     await this.runQueue(doc, chunks, state, settings, {
       token,
       cancelled,
+      abort,
       contentSnapshot,
       undispatched,
     });
@@ -334,31 +347,30 @@ export class AutoTranslateController {
     /** Applies the outcome of one chunk to the overlay state. */
     const handleOutcome = (chunk: LineChunk, outcome: ChunkOutcome): void => {
       if (outcome.status === "ok") {
-        this.applyTranslations(doc, chunk, outcome.translations, state, settings, run.contentSnapshot);
-      } else {
-        this.markChunkFailed(chunk, state, settings, outcome.error);
-        this.ports.log(
-          `自动翻译失败（${doc.uri} 第 ${chunk.index + 1} 块，共 ${chunk.lines.length} 行）：${outcome.error}`
-        );
-
-        if (outcome.status === "aborted") {
-          // Ollama is unreachable: abort the whole queue, every line that is
-          // not translated becomes a failed placeholder.
-          aborted = true;
-          const remaining = chunks.slice(next);
-          for (const rest of remaining) {
-            this.markChunkFailed(rest, state, settings, outcome.error);
-          }
-          const pendingLines = remaining.reduce((sum, c) => sum + c.lines.length, 0);
-          this.ports.log(
-            `自动翻译中止（${doc.uri}）：Ollama 连接失败，剩余 ${pendingLines} 行未翻译`
-          );
-        }
+        // 译文已经逐行贴上并重绘过了。
+        return;
       }
 
-      // The render port replaces the whole set of the document, so every change
-      // re-renders all overlays of the document.
-      this.render(doc);
+      this.ports.log(
+        `自动翻译失败（${doc.uri} 第 ${chunk.index + 1} 块，共 ${chunk.lines.length} 行）：${outcome.error}`
+      );
+
+      if (outcome.status === "aborted") {
+        // Ollama is unreachable: abort the whole queue, every line that is
+        // not translated becomes a failed placeholder.
+        aborted = true;
+        const remaining = chunks.slice(next);
+        for (const rest of remaining) {
+          this.markChunkFailed(rest, state, settings, outcome.error);
+        }
+        const pendingLines = remaining.reduce((sum, c) => sum + c.lines.length, 0);
+        this.ports.log(
+          `自动翻译中止（${doc.uri}）：Ollama 连接失败，剩余 ${pendingLines} 行未翻译`
+        );
+        // The render port replaces the whole set of the document, so every change
+        // re-renders all overlays of the document.
+        this.render(doc);
+      }
     };
 
     /** Dispatches one chunk into a free concurrency slot. */
@@ -367,7 +379,7 @@ export class AutoTranslateController {
       for (const line of chunk.lines) {
         run.undispatched.delete(line.line);
       }
-      const task = this.translateChunk(chunk)
+      const task = this.translateChunk(chunk, doc, state, settings, run)
         .then((outcome) => { handleOutcome(chunk, outcome); })
         .catch((err) => {
           this.ports.log(`自动翻译失败（${doc.uri}）：${errorMessage(err)}`);
@@ -439,20 +451,32 @@ export class AutoTranslateController {
   /**
    * Starts a new run for a document: the previous run of that document stops
    * dispatching new chunks immediately.
+   *
+   * 每次运行有自己的中止信号：取消时在途的流会被中断。
    */
-  private beginRun(uri: string): number {
+  private beginRun(uri: string): { token: number; abort: AbortController } {
     // 取消旧运行：新的运行会换掉整份浮层状态，旧占位不会悬着。
     this.cancelRun(uri);
-    return this.runTokens.get(uri)!;
+    const token = this.runTokens.get(uri)!;
+    const abort = new AbortController();
+    this.runAborts.set(uri, abort);
+    return { token, abort };
   }
 
   /**
    * Invalidates the current run of a document: it stops dispatching new
    * chunks, but the chunks already in flight keep running.
+   *
+   * 在途的流也会被中止：底层的 HTTP 请求被打断，迭代安静结束。
    */
   private cancelRun(uri: string): void {
     const token = (this.runTokens.get(uri) ?? 0) + 1;
     this.runTokens.set(uri, token);
+    const abort = this.runAborts.get(uri);
+    if (abort) {
+      this.runAborts.delete(uri);
+      abort.abort();
+    }
     const signal = this.cancelSignals.get(uri);
     if (signal) {
       this.cancelSignals.delete(uri);
@@ -549,84 +573,135 @@ export class AutoTranslateController {
   }
 
   /**
-   * Translates one chunk. A connection failure aborts the queue, every other
-   * failure only skips the chunk.
+   * Translates one chunk and applies its translations line by line.
+   *
+   * 每解析出一行译文就立刻：校验内容、处理与原文相同的情况、写翻译缓存、
+   * 替换该行的行内浮层，并重绘一次 —— 用户看到的是译文一行一行出现，
+   * 而不是整块结果一次性贴上去。
+   *
+   * 迭代正常结束但没收到的行标成「翻译失败」；迭代抛错时，剩下没收到的行
+   * 同样标成「翻译失败」（已经收到的行保留 —— 这是流式的自然结果）。
    */
-  private async translateChunk(chunk: LineChunk): Promise<ChunkOutcome> {
-    try {
-      const translations = await this.ports.translate(
-        chunk.lines.map((line) => ({ line: line.line, text: line.text }))
-      );
-      if (translations.length === 0) {
-        // The answer could not be parsed — the chunk failed, the queue goes on.
-        return { status: "failed", error: "响应中没有解析出任何译文" };
-      }
-      return { status: "ok", translations };
-    } catch (err) {
-      if (err instanceof OllamaConnectionError) {
-        return { status: "aborted", error: errorMessage(err) };
-      }
-      return { status: "failed", error: errorMessage(err) };
-    }
-  }
-
-  /** Replaces the placeholders of a chunk with the translations it returned. */
-  private applyTranslations(
-    doc: AutoTranslateDocument,
+  private async translateChunk(
     chunk: LineChunk,
-    translations: LineTranslation[],
+    doc: AutoTranslateDocument,
     state: Map<number, AutoTranslateOverlay>,
     settings: AutoTranslateSettings,
-    contentSnapshot: Map<number, string>
-  ): void {
-    const originalByLine = new Map(chunk.lines.map((line) => [line.line, line.text]));
-    const translated = new Set<number>();
+    run: RunContext
+  ): Promise<ChunkOutcome> {
+    /** 这一块每一行的原文：用来判断译文是不是与原文相同。 */
+    const originals = new Map(chunk.lines.map((line) => [line.line, line.text]));
+    /** 已经收到译文的行。 */
+    const received = new Set<number>();
 
-    for (const translation of translations) {
-      const original = originalByLine.get(translation.line);
-      if (original === undefined) {
-        // The model answered with a line that does not belong to this chunk.
-        continue;
-      }
-      translated.add(translation.line);
-
-      // A translation identical to the source adds nothing to the line.
-      if (isSameAsSource(translation.text, original)) {
-        state.delete(translation.line);
-        // 无需翻译的行不进翻译缓存。
-        continue;
-      }
-
-      // 译文写回翻译缓存：下次遇到同样的内容直接复用。
-      // 键用的是派发时的内容，内容变了的行之后不会误命中。
-      this.cache.set(
-        { uri: doc.uri, line: translation.line, content: original },
-        translation.text
+    try {
+      const iterator = this.ports.translate(
+        chunk.lines.map((line) => ({ line: line.line, text: line.text })),
+        run.abort.signal
       );
 
-      // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
-      if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {
-        continue;
-      }
+      for await (const translation of iterator) {
+        const original = originals.get(translation.line);
+        if (original === undefined) {
+          // The model answered with a line that does not belong to this chunk.
+          continue;
+        }
+        received.add(translation.line);
 
-      state.set(translation.line, {
-        line: translation.line,
-        text: translation.text,
-        kind: "translation",
-      });
+        this.applyTranslation(doc, translation, original, state, run.contentSnapshot);
+        // 每处理一行就重绘一次：译文是一行一行出现的。
+        this.render(doc);
+      }
+    } catch (err) {
+      if (run.abort.signal.aborted) {
+        // 取消不是失败：已经收到的译文保留，没收到的行不标「翻译失败」。
+        return { status: "ok" };
+      }
+      const error = errorMessage(err);
+      this.markMissingFailed(chunk, state, settings, received, error);
+      this.render(doc);
+      if (err instanceof OllamaConnectionError) {
+        return { status: "aborted", error };
+      }
+      return { status: "failed", error };
     }
 
-    // Lines of the chunk the model did not translate must not stay in the
-    // 翻译中占位 state forever — they become failed placeholders.
+    if (run.abort.signal.aborted) {
+      // 取消不是失败：迭代是被中止打断的，不是「没译出来」。
+      return { status: "ok" };
+    }
+
+    if (received.size === 0) {
+      // The answer could not be parsed — the chunk failed, the queue goes on.
+      const error = "响应中没有解析出任何译文";
+      this.markChunkFailed(chunk, state, settings, error);
+      this.render(doc);
+      return { status: "failed", error };
+    }
+
+    // 这一块里没收到译文的行不能一直停在「翻译中占位」上：它们变成失败占位。
+    const missing = chunk.lines.filter((line) => !received.has(line.line));
+    if (missing.length > 0) {
+      this.markMissingFailed(chunk, state, settings, received, "响应中没有该行的译文");
+      this.render(doc);
+    }
+    return { status: "ok" };
+  }
+
+  /**
+   * 应用一行译文：校验内容、处理与原文相同的情况、写翻译缓存、换行内浮层。
+   */
+  private applyTranslation(
+    doc: AutoTranslateDocument,
+    translation: LineTranslation,
+    original: string,
+    state: Map<number, AutoTranslateOverlay>,
+    contentSnapshot: Map<number, string>
+  ): void {
+    // A translation identical to the source adds nothing to the line.
+    if (isSameAsSource(translation.text, original)) {
+      state.delete(translation.line);
+      // 无需翻译的行不进翻译缓存。
+      return;
+    }
+
+    // 译文写回翻译缓存：下次遇到同样的内容直接复用。
+    // 键用的是派发时的内容，内容变了的行之后不会误命中（撤销编辑仍能复用）。
+    this.cache.set(
+      { uri: doc.uri, line: translation.line, content: original },
+      translation.text
+    );
+
+    // 内容校验：这一行在派发之后被改过 → 丢弃这次译文，不贴到已改的行上。
+    if (!this.lineContentUnchanged(doc, translation.line, contentSnapshot)) {
+      return;
+    }
+
+    state.set(translation.line, {
+      line: translation.line,
+      text: translation.text,
+      kind: "translation",
+    });
+  }
+
+  /**
+   * 把请求单元里还没收到译文的行标成「翻译失败」。
+   */
+  private markMissingFailed(
+    chunk: LineChunk,
+    state: Map<number, AutoTranslateOverlay>,
+    settings: AutoTranslateSettings,
+    received: Set<number>,
+    error: string
+  ): void {
     for (const line of chunk.lines) {
-      if (!translated.has(line.line)) {
-        state.set(line.line, {
-          line: line.line,
-          text: settings.failedText,
-          kind: "error",
-          error: "响应中没有该行的译文",
-        });
-      }
+      if (received.has(line.line)) { continue; }
+      state.set(line.line, {
+        line: line.line,
+        text: settings.failedText,
+        kind: "error",
+        error,
+      });
     }
   }
 

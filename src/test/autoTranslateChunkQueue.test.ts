@@ -1,5 +1,5 @@
-import { CHUNK_SIZE } from "../autoTranslate/constants";
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { groupedUnits } from "./helpers/requestUnits";
 import { OllamaConnectionError } from "../ollamaErrors";
 import type {
   AutoTranslateEventSource,
@@ -104,13 +104,16 @@ class FakeEvents {
   }
 }
 
+/** 测试替身里的请求单元大小（真实切分由提取器决定）。 */
+const UNIT_SIZE = 30;
+
 /** 生成 count 条注释行。 */
 function commentLines(count: number): { line: number; text: string }[] {
   return Array.from({ length: count }, (_, i) => ({ line: i, text: `注释${i}` }));
 }
 
 function extractorOf(lines: { line: number; text: string }[]): LineExtractor {
-  return { extract: () => lines };
+  return { extract: () => groupedUnits(lines, UNIT_SIZE) };
 }
 
 /** 运行控制器直到队列跑完。 */
@@ -136,15 +139,11 @@ function overlayAt(
 }
 
 // ---------------------------------------------------------------------------
-// 分块
+// 请求单元队列
 // ---------------------------------------------------------------------------
 
-describe("自动翻译 — 分块队列", () => {
-  test("每块固定 30 条行条目", () => {
-    expect(CHUNK_SIZE).toBe(30);
-  });
-
-  test("按行号从上到下切块派发", async () => {
+describe("自动翻译 — 请求单元队列", () => {
+  test("按提取器给出的请求单元从上到下派发", async () => {
     const world = new FakeWorld();
     await run(world, commentLines(65));
 
@@ -155,7 +154,7 @@ describe("自动翻译 — 分块队列", () => {
     expect(world.translateCalls[2][4]).toEqual({ line: 64, text: "注释64" });
   });
 
-  test("不足一块时只发一个请求", async () => {
+  test("只有一个请求单元时只发一个请求", async () => {
     const world = new FakeWorld();
     await run(world, commentLines(3));
 
@@ -219,7 +218,7 @@ describe("自动翻译 — 翻译中占位生命周期", () => {
 // ---------------------------------------------------------------------------
 
 describe("自动翻译 — 错误 UX", () => {
-  test("单块失败只标记该块为失败并继续下一块", async () => {
+  test("单个请求单元失败只标记该单元为失败并继续下一个单元", async () => {
     const world = new FakeWorld();
     world.translateImpl = async function* (lines) {
       if (lines[0].line === 0) {
@@ -231,7 +230,7 @@ describe("自动翻译 — 错误 UX", () => {
     };
     await run(world, commentLines(65));
 
-    // 失败块没有中止队列。
+    // 失败的请求单元没有中止队列。
     expect(world.translateCalls).toHaveLength(3);
 
     const last = world.rendered[world.rendered.length - 1];
@@ -251,10 +250,10 @@ describe("自动翻译 — 错误 UX", () => {
     expect(overlayAt(last, 64)).toEqual({ line: 64, text: "译文64", kind: "translation" });
   });
 
-  test("响应解析不出译文时该块标为失败并继续下一块", async () => {
+  test("响应解析不出译文时该请求单元标为失败并继续下一个单元", async () => {
     const world = new FakeWorld();
     world.translateImpl = async function* (lines) {
-      // 第二块解析不出任何译文。
+      // 第二个请求单元解析不出任何译文。
       if (lines[0].line === 30) { return; }
       for (const l of lines) {
         yield { line: l.line, text: `译文${l.line}` };
@@ -304,7 +303,7 @@ describe("自动翻译 — 连接错误中止队列", () => {
     };
     await run(world, commentLines(65));
 
-    // 只发了第一个请求，后续块不再发请求。
+    // 只发了第一个请求，后续请求单元不再发请求。
     expect(world.translateCalls).toHaveLength(1);
 
     const last = world.rendered[world.rendered.length - 1];

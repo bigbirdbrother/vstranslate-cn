@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { groupedUnits } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -195,6 +196,9 @@ class FakeEvents {
   }
 }
 
+/** 测试替身里的请求单元大小（真实切分由提取器决定）。 */
+const UNIT_SIZE = 30;
+
 /** 只把以 // 开头的行当注释行（正文去掉前缀）。 */
 function commentExtractor(): LineExtractor {
   return {
@@ -206,7 +210,7 @@ function commentExtractor(): LineExtractor {
           lines.push({ line: i, text: text.slice(3) });
         }
       }
-      return lines;
+      return groupedUnits(lines, UNIT_SIZE);
     },
   };
 }

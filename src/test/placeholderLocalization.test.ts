@@ -1,4 +1,5 @@
 import { AutoTranslateController } from "../autoTranslate/controller";
+import { oneUnit } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -72,10 +73,10 @@ const events: AutoTranslateEventSource = {
 };
 
 const extractor: LineExtractor = {
-  extract: () => [
+  extract: () => oneUnit([
     { line: 0, text: "注释0" },
     { line: 1, text: "注释1" },
-  ],
+  ]),
 };
 
 /** 空缓存：既有测试不关心翻译缓存的行为。 */

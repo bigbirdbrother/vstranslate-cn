@@ -2,6 +2,7 @@ import {
   AutoTranslateController,
   isEligibleDocument,
 } from "../autoTranslate/controller";
+import { oneUnit } from "./helpers/requestUnits";
 import type {
   AutoTranslateEventSource,
   AutoTranslatePorts,
@@ -110,10 +111,10 @@ class FakeEvents {
 
 /** 固定的两条注释行。 */
 const extractor: LineExtractor = {
-  extract: () => [
+  extract: () => oneUnit([
     { line: 0, text: "hello" },
     { line: 2, text: "bye" },
-  ],
+  ]),
 };
 
 // ---------------------------------------------------------------------------
@@ -265,7 +266,7 @@ describe("AutoTranslateController — 没有待译行时重建浮层状态", () 
     events.activeDocument = doc;
 
     // 第一次提取有两行注释，第二次（注释被删光后）没有待译行。
-    let extraction = [{ line: 0, text: "hello" }, { line: 2, text: "bye" }];
+    let extraction = oneUnit([{ line: 0, text: "hello" }, { line: 2, text: "bye" }]);
     const mutableExtractor: LineExtractor = {
       extract: () => extraction,
     };

@@ -9,8 +9,8 @@
 import type { LineTranslation } from "../translationParser";
 import type {
   AutoTranslateDocument,
-  AutoTranslateLine,
   AutoTranslateOverlay,
+  AutoTranslateRequestUnit,
   AutoTranslateSettings,
 } from "./types";
 
@@ -110,7 +110,14 @@ export interface AutoTranslateEventSource {
   ): AutoTranslateDisposable | void;
 }
 
-/** Pluggable line extraction strategy — keeps queue/cache/debounce content-agnostic. */
+/**
+ * 可插拔的提取策略 —— 队列 / 缓存 / 防抖与内容模式无关。
+ *
+ * 提取器直接给出请求单元：切分规则由内容模式（注释翻译 / 全文翻译）决定，
+ * 控制器不再自己按固定行数切分。
+ */
 export interface LineExtractor {
-  extract(doc: AutoTranslateDocument): Promise<AutoTranslateLine[]> | AutoTranslateLine[];
+  extract(
+    doc: AutoTranslateDocument
+  ): Promise<AutoTranslateRequestUnit[]> | AutoTranslateRequestUnit[];
 }

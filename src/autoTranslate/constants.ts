@@ -10,8 +10,8 @@
 
 import { fullSettingKey } from "../config";
 
-/** Number of line entries translated in one request (one chunk). */
-export const CHUNK_SIZE = 30;
+/** 全文翻译（Markdown）一个请求单元里的行数。 */
+export const MARKDOWN_UNIT_SIZE = 30;
 
 /** Delay after the last edit before the document is translated again. */
 export const EDIT_DEBOUNCE_MS = 1500;

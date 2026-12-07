@@ -13,6 +13,14 @@ export interface AutoTranslateLine {
   text: string;
 }
 
+/** 一个请求单元：一次翻译请求要送进去的行。 */
+export interface AutoTranslateRequestUnit {
+  /** 单元序号（日志用）。 */
+  index: number;
+  /** 单元内的行，按行号升序。 */
+  lines: AutoTranslateLine[];
+}
+
 /** What an inline overlay of the automatic translation represents. */
 export type OverlayKind = "translation" | "translating" | "error";
 
